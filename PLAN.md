@@ -24,7 +24,24 @@ v0.2 = "IDM'den iyi" temeli. Sıra bağımlılığa göre; üstteki bitmeden alt
 - [x] **Torrent'te dosya seçimi**: `POST /torrent/files` (liste + seçim), indirme
       durmadan seçim değiştirme, masaüstü + telefon arayüzü
 
-## v0.3 — bir sonraki dilim
+## v0.4 — kullanım kolaylığı (tamamlanan)
+
+- [x] **Pano izleme**: bağlantı kopyalanınca adres alanı dolar (varsayılan **kapalı**,
+      yalnız pencere odaktayken okur, kullanıcının yazdığını ezmez, aynı bağlantı iki kez
+      doldurulmaz). Saf mantık `src/clipboard-watch.ts`, 16 test.
+- [x] **Zamanlanmış indirme**: `02:00–06:00` gibi pencere; dışında yeni indirme başlamaz,
+      sürenler **durmaz**; gece yarısını aşan aralık (23:00–05:00). Saf hesap hem Rust
+      (`schedule.rs`) hem TS (`schedule.ts`), 31 test.
+- [x] **Adil hız paylaşımı**: hız bütçesi açık indirmelere eşit bölünür (10 indirme +
+      1 MB/s → 100 KB/s), alt sınır 1 KB/s, `0` = sınırsız.
+- [x] **HLS canlı akış kaydı**: ENDLIST yoksa playlist yoklanır, yeni segmentler indirilir
+      (ENDLIST / iptal / 6 saat sınırı); tekrar indirme yok — gerçek sunucuyla E2E test.
+- [x] **HLS `EXT-X-BYTERANGE`**: `uzunluk[@offset]`, offset yoksa önceki parçanın
+      bitişinden devam (RFC 8216), dosya değişince sıfırlanır.
+- [x] **Kod imzalı NSIS iskeleti**: `tools/nsis-sign.mjs` (pfx veya depo parmak izi);
+      sertifika tanımlı değilse derleme **aynen** çalışır.
+
+## v0.3 — bir sonraki dilim (tamamlanan çekirdek)
 
 - [x] **Çerez/oturum aktarımı**: eklenti `cookies` izni → `/probe` + `/add` `cookie` →
       `Cookie` başlığı + yt-dlp `--add-header`; CRLF/8 KB doğrulaması
@@ -83,25 +100,28 @@ v0.2 = "IDM'den iyi" temeli. Sıra bağımlılığa göre; üstteki bitmeden alt
 
 ## v1.0 — dağıtım
 
-- [~] Otomatik güncelleme (tauri-plugin-updater + imzalı manifest) — **kod tamam**,
-      yayın bekliyor: `Settings.updateCheck` (varsayılan açık, masaüstü+telefon),
-      açılışta sessiz kontrol, "v… hazır · Güncelle / Sonra" şeridi, imzalı indirme +
-      sessiz kurulum, kurulum öncesi temiz kapanış (duraklat → `Queued` → açılışta devam),
-      başarısız kurulumda kuyruk geri açılır, yarım kurulum kırmızı şerit,
-      `tools/release.mjs` (tek komut, `--dry-run`). **Kalan (kullanıcı):** anahtar üretimi,
-      v0.8.0 elle kurulum, v0.8.1 canlı E2E.
-- [ ] Kod imzalı NSIS kurulumu, sürüm notları
+- [~] **Otomatik güncelleme** (tauri-plugin-updater 2.14.1 + imzalı manifest) —
+      **kod tamam**, yayın kullanıcıda: `Settings.updateCheck` (varsayılan açık,
+      masaüstü + telefon), açılışta sessiz kontrol, "v… hazır · Güncelle / Sonra" şeridi,
+      imzalı indirme + sessiz kurulum, kurulum öncesi temiz kapanış (duraklat → `Queued`
+      → açılışta devam), başarısız kurulumda kuyruk geri açılır, yarım kurulum kırmızı
+      şerit, `tools/release.mjs` (tek komut + `--dry-run`, pubkey'i `.pub`'dan geçici
+      enjekte eder). **Kalan:** anahtar üretimi → 0.8.0 yayınla + elle kur → 0.8.1
+      yayınla + canlı E2E.
+- [~] **Kod imzalı NSIS** — iskelet hazır (`tools/nsis-sign.mjs`,
+      `bundle.windows.signCommand`); sertifika yoksa derleme imzasız devam eder.
+      **Kalan:** kod imzalama sertifikası (ücretli; karar kullanıcıda).
 - [x] **Ayarların dışa/içe aktarımı** (0.4.1): `GET /settings/export` +
       `POST /settings/import`, `hydra-dl-settings` imzası + sürüm, token varsayılan
-      olarak **dışa aktarılmaz** (paylaşılabilir), içe aktarma birleştirir (token'sız
-      yedek anahtarı silmez), değerler normalize edilir, klasör oluşturulamazsa önceki
-      korunur. Masaüstü dosya seçici, telefonda indirme + dosya seçici.
-- [x] TR/EN yerelleştirme (v0.5.0 — `webapp/i18n.js`, envanter 293/293)
-- [x] **Dayanıklılık testleri** (v0.6.0–0.6.4): kopan bağlantı, atomik bitiş, `.hydra-tmp`
-      sızıntısı, disk dolu, HLS/DASH parça yeniden denemesi, yeniden başlatma tutarlılığı,
-      askıda kalan sunucu zaman aşımı, eşzamanlı soak (`tools/soak.mjs`). `cargo test` 170.
-- [~] Otomatik güncelleme (imzalı manifest) — kod tamam, anahtar + yayın kullanıcıda
-- [ ] Kod imzalı NSIS
+      olarak **dışa aktarılmaz**, içe aktarma birleştirir (token'sız yedek anahtarı
+      silmez), değerler normalize edilir, klasör oluşturulamazsa önceki korunur.
+- [x] **TR/EN yerelleştirme** (0.5.0 — `webapp/i18n.js`, envanter tam).
+- [x] **Dayanıklılık testleri** (0.6.0–0.6.7): kopan bağlantı, atomik bitiş,
+      `.hydra-tmp` sızıntısı, disk dolu, HLS/DASH parça retry, yeniden başlatma
+      tutarlılığı, askıda kalan sunucu (yanıt/gövde/probe zaman aşımı), eşzamanlı soak
+      (`tools/soak.mjs`), `tools/hang-check.mjs`.
+- [x] **Kullanım kolaylığı** (0.7 dilimi): pano izleme, zamanlanmış indirme, adil hız
+      paylaşımı, HLS canlı kayıt + `EXT-X-BYTERANGE`.
 - [ ] Linux/macOS deneysel hedefler
 
 ## Bilinçli olarak yapılmayacaklar
