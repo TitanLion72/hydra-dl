@@ -17,7 +17,6 @@ import { homedir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { createInterface } from "node:readline";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const NPM = process.platform === "win32" ? "npm.cmd" : "npm";
@@ -140,19 +139,47 @@ function askPassword(question) {
   if (!process.stdin.isTTY) {
     return Promise.reject(new Error("parola terminalden sorulmali (stdin bir TTY degil)"));
   }
-  return new Promise((resolve) => {
-    const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-    // Terminal kendi yankisini yapar; biz yalniz satir sonunu geciririz.
-    rl._writeToOutput = (text) => {
-      if (text.includes("\n") || text.includes("\r")) process.stdout.write("\n");
+  // Readline KULLANMIYORUZ: terminal modunda satiri yeniden cizip istemi siliyor,
+  // kullanici "bos ekran" gorup yanlis parola giriyordu. Bunun yerine echo'yu
+  // kapatip istemi kendimiz yaziyoruz; Enter'a kadar karakterleri topluyoruz.
+  return new Promise((resolve, reject) => {
+    const stdin = process.stdin;
+    const previousRaw = stdin.isRaw;
+    process.stdout.write(question);
+    let buffer = "";
+
+    const cleanup = () => {
+      stdin.removeListener("data", onData);
+      stdin.setRawMode?.(previousRaw ?? false);
+      stdin.pause();
     };
-    // Istem metni readline'a verilir: kendimiz yazarsak readline satiri
-    // yeniden cizerken siliyor ve kullanici "bos ekran" goruyor.
-    rl.question(question, (answer) => {
-      rl.close();
-      process.stdout.write("\n");
-      resolve(answer);
-    });
+
+    const onData = (chunk) => {
+      const text = chunk.toString("utf8");
+      for (const char of text) {
+        if (char === "\r" || char === "\n") {
+          cleanup();
+          process.stdout.write("\n");
+          resolve(buffer);
+          return;
+        }
+        if (char === "\u0003") {
+          cleanup();
+          process.stdout.write("\n");
+          reject(new Error("iptal edildi (Ctrl+C)"));
+          return;
+        }
+        if (char === "\u007f" || char === "\b") {
+          buffer = buffer.slice(0, -1);
+          continue;
+        }
+        buffer += char;
+      }
+    };
+
+    stdin.setRawMode?.(true);
+    stdin.resume();
+    stdin.on("data", onData);
   });
 }
 
