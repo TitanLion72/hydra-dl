@@ -146,8 +146,9 @@ function askPassword(question) {
     rl._writeToOutput = (text) => {
       if (text.includes("\n") || text.includes("\r")) process.stdout.write("\n");
     };
-    process.stdout.write(question);
-    rl.question("", (answer) => {
+    // Istem metni readline'a verilir: kendimiz yazarsak readline satiri
+    // yeniden cizerken siliyor ve kullanici "bos ekran" goruyor.
+    rl.question(question, (answer) => {
       rl.close();
       process.stdout.write("\n");
       resolve(answer);
@@ -253,7 +254,11 @@ async function main() {
   const sigPath = `${exePath}.sig`;
   const manifestPath = path.join(bundleDir, "latest.json");
   const notesPath = path.join(process.env.TEMP ?? homedir(), `hydra-release-notes-${version}.md`);
-  const downloadUrl = `${RELEASE_BASE}/v${version}/${encodeURIComponent(exeName)}`;
+  // GitHub, yuklenen dosya adindaki bosluklari NOKTAYA cevirir. Manifest'te
+  // `%20` yazmak 404 verir — adi oldugu gibi degil, GitHub'in kullanacagi
+  // bicimle yazmak zorundayiz.
+  const assetName = exeName.replace(/ /g, ".");
+  const downloadUrl = `${RELEASE_BASE}/v${version}/${encodeURIComponent(assetName)}`;
   const keyPath = path.resolve(arg("key", path.join(homedir(), ".tauri", "hydra-dl-updater.key")));
 
   console.log(`[release] surum: ${current} -> ${version}${dryRun ? " (KURU KOSU)" : ""}`);
