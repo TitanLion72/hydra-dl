@@ -126,9 +126,11 @@ kurulup** denenmeli — `tauri dev` yetmez (`docs/TRAPS.md`).
    sürümü hatırlar; kurulum öncesi temiz kapanış (duraklat → `Queued` → açılışta devam),
    başarısız kurulumda `cancel_shutdown` kuyruğu geri açar; `tools/release.mjs`
    (tek komut, `--dry-run` doğrulandı: 3 dosya, exe+`.sig`+`latest.json`, `%20`'li URL).
-   **Kalan (kullanıcı):** `npx tauri signer generate -w %USERPROFILE%\.tauri\hydra-dl-updater.key`
-   → 0.8.0 yayınla + elle kur → 0.8.1 yayınla + canlı E2E. (`release.mjs` pubkey'i
-   `.pub` dosyasından okuyup `tauri.conf.json`'a **geçici** yazar; elle düzenleme yok.)
+   **YAYINLANDI ve canlı E2E yapıldı:** v0.8.0 (bootstrap, elle kuruldu) + v0.8.1
+   (gerçek güncelleme: şerit çıktı → Güncelle → %81 → kurulum → `/health` 0.8.1).
+   Anahtar `~/.tauri/hydra-dl-updater.key` (parolalı, **yedeklenmeli**). Yayında iki
+   hata yakalandı ve düzeltildi: (a) `gh` boşluğu noktaya çeviriyor → manifest 404,
+   (b) parola istemi readline yüzünden görünmüyordu → yanlış parola.
 7. **0.7.0 dilimi BİTTİ** (kullanıcı isteğiyle sıradaki tüm işler):
    pano izleme (varsayılan kapalı, yalnız odaktayken, kullanıcının yazdığını ezmez) ·
    zamanlanmış indirme penceresi (`02:00–06:00`, gece yarısını aşar, çalışanı durdurmaz) ·

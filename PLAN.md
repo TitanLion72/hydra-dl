@@ -100,14 +100,12 @@ v0.2 = "IDM'den iyi" temeli. Sıra bağımlılığa göre; üstteki bitmeden alt
 
 ## v1.0 — dağıtım
 
-- [~] **Otomatik güncelleme** (tauri-plugin-updater 2.14.1 + imzalı manifest) —
-      **kod tamam**, yayın kullanıcıda: `Settings.updateCheck` (varsayılan açık,
-      masaüstü + telefon), açılışta sessiz kontrol, "v… hazır · Güncelle / Sonra" şeridi,
-      imzalı indirme + sessiz kurulum, kurulum öncesi temiz kapanış (duraklat → `Queued`
-      → açılışta devam), başarısız kurulumda kuyruk geri açılır, yarım kurulum kırmızı
-      şerit, `tools/release.mjs` (tek komut + `--dry-run`, pubkey'i `.pub`'dan geçici
-      enjekte eder). **Kalan:** anahtar üretimi → 0.8.0 yayınla + elle kur → 0.8.1
-      yayınla + canlı E2E.
+- [x] **Otomatik güncelleme** (tauri-plugin-updater 2.14.1 + imzalı manifest) —
+      **BİTTİ, canlı E2E yapıldı** (0.8.0 → 0.8.1 gerçek güncelleme, `/health` 0.8.1).
+      `Settings.updateCheck` (varsayılan açık, masaüstü + telefon), açılışta sessiz
+      kontrol, "v… hazır · Güncelle / Sonra" şeridi, imzalı indirme + sessiz kurulum,
+      kurulum öncesi temiz kapanış, başarısız kurulumda kuyruk geri açılır, yarım
+      kurulum kırmızı şerit, `tools/release.mjs` (tek komut + `--dry-run`).
 - [~] **Kod imzalı NSIS** — iskelet hazır (`tools/nsis-sign.mjs`,
       `bundle.windows.signCommand`); sertifika yoksa derleme imzasız devam eder.
       **Kalan:** kod imzalama sertifikası (ücretli; karar kullanıcıda).
