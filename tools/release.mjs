@@ -64,6 +64,12 @@ const VERSION_FILES = [
     pattern: /^version\s*=\s*"(\d+\.\d+\.\d+)"/m,
     write: (text, next) => text.replace(/^version\s*=\s*"\d+\.\d+\.\d+"/m, `version = "${next}"`),
   },
+  {
+    // Tarayici eklentisi surumu package.json ile ayni olmali (test zorluyor).
+    file: "extension/manifest.json",
+    pattern: /"version"\s*:\s*"(\d+\.\d+\.\d+)"/,
+    write: (text, next) => text.replace(/("version"\s*:\s*")\d+\.\d+\.\d+(")/, `$1${next}$2`),
+  },
 ];
 
 /** `x.y.z` -> karsilastirilabilir sayi uclusu. */
