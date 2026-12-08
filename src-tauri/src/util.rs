@@ -74,6 +74,73 @@ pub fn unique_path(dir: &Path, filename: &str) -> PathBuf {
     dir.join(format!("{stem}-{}", chrono::Utc::now().timestamp_millis()))
 }
 
+/// Tek bir yol bileseni uretir; hicbir zaman ayirici icermez.
+/// `".."`, `"."`, surucu oneki, UNC, kontrol karakterleri reddedilir.
+/// Bos/tamamen gecersiz girdi `"download"` doner. 120 bayta kirpilir.
+#[allow(dead_code)] // Yeni indirme akisinda kullanilacak (bir sonraki dilim).
+pub fn safe_component(raw: &str) -> String {
+    // Ayiricilar ve kontrol karakterleri `_` olur, rezerve adlar korunur.
+    let mut name = sanitize_filename(raw);
+
+    // Bastaki/sondaki nokta ve bosluk kalintisini at (" .x" gibi).
+    name = name.trim_matches(['.', ' ']).to_string();
+
+    // `C:` gibi surucu oneki kaldiysa at (sanitize ':' -> '_' yapar; savunma).
+    let drive = name
+        .as_bytes()
+        .get(..2)
+        .is_some_and(|b| b[0].is_ascii_alphabetic() && b[1] == b':');
+    if drive {
+        name = name[2..].trim_matches(['.', ' ']).to_string();
+    }
+
+    if name.is_empty() {
+        return "download".into();
+    }
+
+    // 120 bayt siniri; UTF-8 karakterini bolmemek icin sinirdan geri gel.
+    if name.len() > 120 {
+        let mut end = 120;
+        while end > 0 && !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        name.truncate(end);
+        name = name.trim_end_matches(['.', ' ']).to_string();
+    }
+
+    if name.is_empty() {
+        return "download".into();
+    }
+    name
+}
+
+/// Alt klasor adi: `safe_component(name)`; bu ad zaten varsa
+/// `"<ad> (2)"`, `"<ad> (3)"` … ilk bos olani doner.
+#[allow(dead_code)] // Yeni indirme akisinda kullanilacak (bir sonraki dilim).
+pub fn unique_folder(parent: &Path, name: &str) -> PathBuf {
+    let base = safe_component(name);
+    let first = parent.join(&base);
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..=999u32 {
+        let candidate = parent.join(format!("{base} ({n})"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    // 999 numara da doluysa zaman damgasi + artan sayacla ilk bos yolu bul.
+    let stamp = chrono::Utc::now().timestamp_millis();
+    let mut n = 0u64;
+    loop {
+        let candidate = parent.join(format!("{base} ({stamp}-{n})"));
+        if !candidate.exists() {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 /// Content-Disposition'dan dosya adi cikarir. RFC 5987 (`filename*=UTF-8''..`)
 /// oncegelir, sonra `filename="..."`, en son ciplak `filename=...`.
 pub fn filename_from_disposition(value: &str) -> Option<String> {
@@ -213,6 +280,62 @@ mod tests {
         assert_eq!(mime_from_filename("a.MP4"), "video");
         assert_eq!(mime_from_filename("a.pdf"), "pdf");
         assert_eq!(mime_from_filename("a.unknown"), "file");
+    }
+
+    #[test]
+    fn safe_component_yol_kacisini_engeller() {
+        for bad in [
+            "..",
+            ".",
+            "..\\..",
+            "../etc",
+            "C:",
+            "C:\\Windows",
+            "\\\\server\\share",
+            "a\0b",
+        ] {
+            let out = safe_component(bad);
+            assert!(
+                !out.contains('/') && !out.contains('\\'),
+                "{bad} -> {out} ayirici icermemeli"
+            );
+            assert!(
+                !out.starts_with('.'),
+                "{bad} -> {out} nokta ile baslamamali"
+            );
+            assert!(!out.is_empty(), "{bad} -> bos olmamali");
+        }
+        assert_eq!(safe_component(""), "download");
+        assert_eq!(safe_component("   "), "download");
+        // Uzun ad kirpilir.
+        let long = "a".repeat(300);
+        assert!(safe_component(&long).len() <= 120, "120 bayt siniri");
+        // Gecerli ad korunur.
+        assert_eq!(safe_component("Ubuntu 24.04 LTS"), "Ubuntu 24.04 LTS");
+    }
+
+    #[test]
+    fn safe_component_utf8_sinirinda_kirpar() {
+        // Cok baytli karakter 120 bayt sinirina denk gelirse bolunmemeli.
+        let long = "ğ".repeat(100); // her biri 2 bayt
+        let out = safe_component(&long);
+        assert!(out.len() <= 120, "120 bayt siniri: {}", out.len());
+        assert!(out.chars().all(|c| c == 'ğ'), "yarim karakter olmamali");
+    }
+
+    #[test]
+    fn unique_folder_cakismayi_numaralar() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = unique_folder(dir.path(), "Dizi");
+        assert_eq!(first, dir.path().join("Dizi"));
+        std::fs::create_dir_all(&first).unwrap();
+        let second = unique_folder(dir.path(), "Dizi");
+        assert_eq!(second, dir.path().join("Dizi (2)"));
+        std::fs::create_dir_all(&second).unwrap();
+        assert_eq!(
+            unique_folder(dir.path(), "Dizi"),
+            dir.path().join("Dizi (3)")
+        );
     }
 
     #[test]
