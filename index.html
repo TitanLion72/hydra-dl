@@ -347,10 +347,10 @@
       </footer>
     </aside>
 
-    <aside class="sheet" id="bulk-sheet" hidden aria-label="Toplu içe aktarma">
+    <aside class="sheet" id="bulk-sheet" hidden>
       <header class="sheet-head">
         <div class="sheet-title">
-          <h2>Toplu içe aktarma</h2>
+          <h2 id="bulk-title">Toplu içe aktarma</h2>
           <p>Her satıra bir bağlantı — virgülle ayrılmış liste de olur.</p>
         </div>
         <button class="ghost icon-only" id="bulk-close" title="Kapat">×</button>
@@ -358,7 +358,7 @@
       <div class="sheet-body">
         <label class="field">
           <span>Bağlantılar</span>
-          <textarea id="bulk-text" rows="9" spellcheck="false" placeholder="https://ornek.com/dosya1.zip&#10;https://ornek.com/dosya2.zip&#10;magnet:?xt=urn:btih:..."></textarea>
+          <textarea id="bulk-text" rows="9" spellcheck="false" data-autofocus placeholder="https://ornek.com/dosya1.zip&#10;https://ornek.com/dosya2.zip&#10;magnet:?xt=urn:btih:..."></textarea>
         </label>
         <p class="hint" id="bulk-summary">Henüz bağlantı yok.</p>
         <div class="bulk-rejected" id="bulk-rejected" hidden></div>
@@ -372,7 +372,7 @@
       </footer>
     </aside>
 
-    <aside class="sheet" id="probe-sheet" hidden aria-label="İndirme seçenekleri">
+    <aside class="sheet" id="probe-sheet" hidden>
       <header class="sheet-head">
         <div class="sheet-title">
           <h2 id="probe-title">İndirme seçenekleri</h2>
@@ -398,7 +398,7 @@
         </div>
       </div>
       <footer class="sheet-foot">
-        <button class="primary" id="probe-download">İndir</button>
+        <button class="primary" id="probe-download" data-autofocus>İndir</button>
         <button class="ghost" id="probe-cancel">Vazgeç</button>
       </footer>
     </aside>

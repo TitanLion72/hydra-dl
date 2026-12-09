@@ -70,6 +70,91 @@ const footerInfo = $("#footer-info");
 const overlay = $("#overlay");
 const drawer = $<HTMLElement>("#settings-drawer");
 const toasts = $("#toasts");
+/** Uygulamanin tamami; pencereler (sheet) bunun **kardesi**, yani inert etkilemez. */
+const appRoot = $<HTMLElement>(".app");
+
+// ---------------------------------------------------------------------------
+// Erişilebilir modal (inceleme + toplu içe aktarma pencereleri)
+// ---------------------------------------------------------------------------
+
+/** Odaklanabilir öğeler: her çağrıda canlı sorgu, önbellek yok. */
+const FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+
+/** Görünür odaklanabilir öğeler (sıra DOM sırasıdır). */
+function focusablesIn(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+    // `getClientRects` — `offsetParent` sabit konumlu (position:fixed) kabukta güvenilmez.
+    (el) => el.getClientRects().length > 0,
+  );
+}
+
+/** Açık modaller ve onları açan öğe (kapanınca odak oraya döner). */
+const modalOpeners = new WeakMap<HTMLElement, HTMLElement | null>();
+const openModals = new Set<HTMLElement>();
+
+/** Tab / Shift+Tab modal içinde döner (son → ilk, ilk → son). */
+function trapFocus(event: KeyboardEvent): void {
+  if (event.key !== "Tab") return;
+  const sheet = event.currentTarget as HTMLElement;
+  const items = focusablesIn(sheet);
+  if (items.length === 0) {
+    event.preventDefault();
+    return;
+  }
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement as HTMLElement | null;
+  // Odak pencerenin dışına kaçtıysa (ör. body) uygun uca geri al.
+  if (!active || !sheet.contains(active)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+    return;
+  }
+  if (event.shiftKey && active === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && active === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+/** Modal açar: odak tuzağı kurar, arkadaki içeriği inert yapar. */
+function openModal(el: HTMLElement, opener: HTMLElement | null): void {
+  // İsim başlıktan gelir: `aria-label` + `aria-labelledby` birlikte olmaz.
+  const title = el.querySelector<HTMLElement>("h2[id]");
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-modal", "true");
+  el.removeAttribute("aria-label");
+  if (title?.id) el.setAttribute("aria-labelledby", title.id);
+  else el.removeAttribute("aria-labelledby");
+
+  modalOpeners.set(el, opener ?? (document.activeElement as HTMLElement | null));
+  openModals.add(el);
+  // `aria-hidden` yerine `inert`: odaklanan öğenin atasını gizlemek a11y hatasıdır.
+  appRoot.setAttribute("inert", "");
+  el.addEventListener("keydown", trapFocus);
+
+  const preferred = el.querySelector<HTMLElement>("[data-autofocus]");
+  const target = preferred ?? focusablesIn(el)[0] ?? el;
+  target.focus();
+}
+
+/** Modal kapatır: odağı açan öğeye döndürür, tuzağı kaldırır. */
+function closeModal(el: HTMLElement): void {
+  el.removeEventListener("keydown", trapFocus);
+  el.removeAttribute("role");
+  el.removeAttribute("aria-modal");
+  el.removeAttribute("aria-labelledby");
+  openModals.delete(el);
+  // Başka bir pencere açık kaldıysa arka planı serbest bırakma.
+  if (openModals.size === 0) appRoot.removeAttribute("inert");
+
+  const opener = modalOpeners.get(el) ?? null;
+  modalOpeners.delete(el);
+  opener?.focus();
+}
 
 let downloads: Download[] = [];
 let filter: Filter = "all";
@@ -821,11 +906,12 @@ function openBulk(initial = "") {
     bulkCloseTimer = null;
   }
   requestAnimationFrame(() => bulkSheet.classList.add("open"));
-  bulkText.focus();
+  openModal(bulkSheet, null);
 }
 
 function closeBulk() {
   if (bulkAdding) return;
+  closeModal(bulkSheet);
   bulkSheet.classList.remove("open");
   bulkCloseTimer = setTimeout(() => {
     bulkSheet.hidden = true;
@@ -1030,6 +1116,7 @@ function selectedIndexes(files: TorrentFile[]): number[] | undefined {
 let probeCloseTimer: ReturnType<typeof setTimeout> | null = null;
 
 function closeProbe() {
+  closeModal(probeSheet);
   probeSheet.classList.remove("open");
   probeCloseTimer = setTimeout(() => {
     probeSheet.hidden = true;
@@ -1038,7 +1125,7 @@ function closeProbe() {
   overlay.hidden = true;
 }
 
-function openProbe(result: ProbeResult) {
+function openProbe(result: ProbeResult, opener: HTMLElement | null = null) {
   probeState = result;
   probeSelected = result.formats[0]?.id ?? null;
   probeTitle.textContent = result.title || t("İndirme seçenekleri");
@@ -1114,7 +1201,7 @@ function openProbe(result: ProbeResult) {
     probeCloseTimer = null;
   }
   requestAnimationFrame(() => probeSheet.classList.add("open"));
-  $("#probe-download").focus();
+  openModal(probeSheet, opener);
 }
 
 /** Probe penceresi icin torrent dosya listesini getirir. */
@@ -1255,11 +1342,13 @@ async function probeAndOpen() {
   if (!url || probing) return;
   probing = true;
   addBtn.classList.add("busy");
+  // Odak, probe yanıtı beklenirken kayabilir: açan öğeyi şimdiden sakla.
+  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   try {
     if (!settings) settings = await api.getSettings();
     const kind = kindSelect.value;
     const result = await api.probe(url, kind === "file" ? false : kind === "media" ? true : undefined);
-    openProbe(result);
+    openProbe(result, opener);
   } catch (err) {
     toast(String(err), "error");
   } finally {
@@ -2017,6 +2106,8 @@ window.addEventListener("keydown", (event) => {
     target?.isContentEditable === true;
 
   if (event.key === "Escape") {
+    // Pencereler `closeBulk`/`closeProbe` üzerinden kapanır; ikisi de
+    // `closeModal` çağırır (odak açan öğeye döner, `inert` kalkar).
     if (!bulkSheet.hidden) {
       closeBulk();
       return;

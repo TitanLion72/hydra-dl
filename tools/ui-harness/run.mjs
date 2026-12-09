@@ -335,10 +335,97 @@ export async function check() {
     check(probeCall?.url === PROBE_URL, "probe cagrisi dogru URL ile gitti");
     await shot("02-probe.png");
 
+    // --- 2b. Inceleme penceresi gercek bir modal ---------------------------
+    // Sadece gorunur bir kutu degil: `role=dialog`, `aria-modal`, basliga
+    // bagli isim, odak tuzagi ve arkada `inert`. Ekran okuyucu ve klavye
+    // kullanicisi icin fark burada.
+    check(
+      (await page.getAttribute("#probe-sheet", "role")) === "dialog",
+      "inceleme penceresi role=dialog",
+    );
+    check(
+      (await page.getAttribute("#probe-sheet", "aria-modal")) === "true",
+      "inceleme penceresi aria-modal",
+    );
+    check(
+      (await page.getAttribute("#probe-sheet", "aria-labelledby")) === "probe-title",
+      "modal basligi aria-labelledby ile bagli",
+    );
+    check(
+      (await page.getAttribute("#probe-sheet", "aria-label")) === null,
+      "gereksiz aria-label kaldirildi (aria-labelledby yeterli)",
+    );
+    check(
+      await page.evaluate(() => document.activeElement?.closest("#probe-sheet") !== null),
+      "modal acilinca odak iceride basladi",
+    );
+    check(
+      await page.evaluate(() => document.querySelector(".app")?.hasAttribute("inert") === true),
+      "arka plan (.app) inert",
+    );
+
+    // Odak tuzagi: canli sorgu (her seferinde yeniden). Son ogeden Tab -> ilk,
+    // ilk ogeden Shift+Tab -> son. `getClientRects` kullaniliyor cunku
+    // `offsetParent` sabit konumlu (position:fixed) pencerede guvenilmez.
+    const sheetEdges = () =>
+      page.evaluate(() => {
+        const sheet = document.querySelector("#probe-sheet");
+        const nodes = sheet
+          ? [...sheet.querySelectorAll("button, input, select, textarea, summary, a[href]")].filter(
+              (el) => el.getClientRects().length > 0,
+            )
+          : [];
+        const first = nodes[0] ?? null;
+        const last = nodes.at(-1) ?? null;
+        const active = document.activeElement;
+        return {
+          count: nodes.length,
+          firstId: first?.id ?? "",
+          lastId: last?.id ?? "",
+          activeIsFirst: first !== null && active === first,
+          activeIsLast: last !== null && active === last,
+          activeInside: active !== null && active !== document.body && active.closest("#probe-sheet") !== null,
+        };
+      });
+    const focusEdge = (edge) =>
+      page.evaluate((which) => {
+        const sheet = document.querySelector("#probe-sheet");
+        const nodes = sheet
+          ? [...sheet.querySelectorAll("button, input, select, textarea, summary, a[href]")].filter(
+              (el) => el.getClientRects().length > 0,
+            )
+          : [];
+        (which === "last" ? nodes.at(-1) : nodes[0])?.focus();
+      }, edge);
+
+    const edges = await sheetEdges();
+    check(edges.count >= 3, `modal icinde odaklanabilir oge var (${edges.count})`);
+    await focusEdge("last");
+    check((await sheetEdges()).activeIsLast, `son ogeye odak verilebildi (#${edges.lastId})`);
+    await page.keyboard.press("Tab");
+    check(
+      (await sheetEdges()).activeIsFirst,
+      `Tab son ogeden (#${edges.lastId}) ilk ogeye (#${edges.firstId}) dolasti`,
+    );
+    await page.keyboard.press("Shift+Tab");
+    check(
+      (await sheetEdges()).activeIsLast,
+      `Shift+Tab ilk ogeden (#${edges.firstId}) son ogeye (#${edges.lastId}) dolasti`,
+    );
+    check((await sheetEdges()).activeInside, "odak tuzaktan sonra hala modal icinde");
+
     // --- 3. Esc ile panel kapanir ------------------------------------------
     await page.keyboard.press("Escape");
     await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
     check((await page.locator("#probe-sheet").getAttribute("hidden")) !== null, "Esc ile inceleme paneli kapandi (hidden)");
+    check(
+      (await page.evaluate(() => document.activeElement?.id)) === "probe-btn",
+      "kapaninca odak acan dugmeye (#probe-btn) dondu",
+    );
+    check(
+      (await page.evaluate(() => document.querySelector(".app")?.hasAttribute("inert") === false)) === true,
+      "kapaninca arka planin inert ozelligi kalkti",
+    );
 
     // --- 4. Format secimi + api.add ----------------------------------------
     await page.click("#probe-btn");
@@ -402,6 +489,15 @@ export async function check() {
     await page.click("#bulk-btn");
     await page.waitForSelector("#bulk-sheet:not([hidden])", { timeout: 10_000 });
     ok("toplu pencere acildi");
+    check(
+      (await page.getAttribute("#bulk-sheet", "role")) === "dialog" &&
+        (await page.getAttribute("#bulk-sheet", "aria-modal")) === "true",
+      "toplu ice aktarma penceresi de modal olarak isaretli",
+    );
+    check(
+      await page.evaluate(() => document.activeElement?.closest("#bulk-sheet") !== null),
+      "toplu pencerede odak iceride basladi",
+    );
 
     await page.fill(
       "#bulk-text",
@@ -437,6 +533,10 @@ export async function check() {
     );
     await page.waitForSelector("#bulk-sheet", { state: "hidden", timeout: 10_000 });
     ok("toplu ekleme sonrasi pencere kapandi");
+    check(
+      (await page.evaluate(() => document.activeElement?.id)) === "bulk-btn",
+      "toplu pencereden sonra odak '#bulk-btn' dugmesine dondu",
+    );
 
     // --- 4c. Ekleme cubugunda klasor secimi (Nereye) -----------------------
     // Secilen klasor API'ye `dir` olarak gitmeli; iptal edilince onceki secim
