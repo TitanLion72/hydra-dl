@@ -67,7 +67,7 @@ klavye taraması. Plan: görev 7–10.
 ## Nasıl devam edilir
 
 ```powershell
-cd C:\Users\titan\Projeler\hydra-dl
+cd <proje>\hydra-dl
 git log --oneline -8          # bu oturumun commit'leri
 git status --short            # temiz olmalı
 cargo test --manifest-path src-tauri\Cargo.toml
