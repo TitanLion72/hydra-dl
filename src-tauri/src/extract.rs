@@ -891,7 +891,6 @@ pub fn torrent_name_hint(source: &str) -> Option<String> {
 
 /// `.torrent` baytlarindaki `info.name` alanini yerel olarak cozer (ag turu yok).
 /// Bozuk/eksik bencode `None` doner; panik yok.
-#[allow(dead_code)] // Yeni indirme akisinda kullanilacak (bir sonraki dilim).
 pub fn torrent_name_from_bytes(bytes: &[u8]) -> Option<String> {
     let root: BencodeValue<ByteBufOwned> = dyn_from_bytes(bytes).ok()?;
     let BencodeValue::Dict(root_map) = root else {
@@ -918,7 +917,6 @@ pub fn torrent_name_from_bytes(bytes: &[u8]) -> Option<String> {
 /// Kaynagin indirme klasoru adi: `.torrent` bayti verilmisse bencode'dan,
 /// magnet'te `dn=`'den, aksi halde URL ipucundan. Magnet'te `dn=` yoksa `None`
 /// (cagiran kayit id'sine duser). Ad her zaman tek yol bilesenidir.
-#[allow(dead_code)] // Yeni indirme akisinda kullanilacak (bir sonraki dilim).
 pub fn torrent_folder_name(source: &str, torrent_bytes: Option<&[u8]>) -> Option<String> {
     if let Some(bytes) = torrent_bytes {
         if let Some(name) = torrent_name_from_bytes(bytes) {

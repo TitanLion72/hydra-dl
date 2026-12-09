@@ -1121,6 +1121,75 @@ pub async fn add(
     Ok(item)
 }
 
+/// Kayit aninda torrent'in alt klasorunu belirler (saf, test edilebilir).
+///
+/// `parent` kullanicinin sectigi kok klasordur. Ad varsa `util::unique_folder`
+/// (cakismada `<ad> (2)` ...), yoksa kayit `id`'si kullanilir.
+///
+/// Sonuc `Download.dir` olarak **kalici** yazilir ve resume'da bir daha
+/// hesaplanmaz: yukseltmeden sonra yarim torrent baska (bos) klasore bakarsa
+/// hash kontrolu bir sey bulamaz ve bastan indirirdi.
+pub fn torrent_record_dir(parent: &Path, name: Option<&str>, id: &str) -> PathBuf {
+    match name {
+        Some(name) => util::unique_folder(parent, name),
+        None => parent.join(id),
+    }
+}
+
+/// Yerel `.torrent` yoluysa baytlari okur (boyut sinirli); degilse `None`.
+///
+/// Ad bencode `info.name`'den gelsin diye: magnet `dn=` yoksa kayit id'sine
+/// duserdik. Ag turu yok, yalniz disk.
+async fn local_torrent_bytes(source: &str) -> Option<Vec<u8>> {
+    let source = source.trim();
+    if source.starts_with("magnet:")
+        || source.starts_with("http://")
+        || source.starts_with("https://")
+        || crate::torrent::is_info_hash(source)
+    {
+        return None;
+    }
+    let is_torrent = Path::new(source)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("torrent"));
+    if !is_torrent {
+        return None;
+    }
+    let meta = tokio::fs::metadata(source).await.ok()?;
+    if !meta.is_file() || meta.len() > crate::torrent::MAX_LOCAL_TORRENT {
+        return None;
+    }
+    tokio::fs::read(source).await.ok()
+}
+
+/// Kaynak icin klasor adi: yerel `.torrent` baytindan, magnet `dn=`'den ya da
+/// URL ipucundan. Hicbiri yoksa `None` (cagiran kayit id'sine duser).
+async fn torrent_folder_name_for(source: &str) -> Option<String> {
+    match local_torrent_bytes(source).await {
+        Some(bytes) => crate::extract::torrent_folder_name(source, Some(&bytes)),
+        None => crate::extract::torrent_folder_name(source, None),
+    }
+}
+
+/// `delete_file` isteginde diskte bizim olan yollari siler.
+///
+/// Once dosya yolu (`file_path` ya da `dir/filename`) denenir. Torrent'te
+/// dosyalari motor siler; burada kalan kayitli yol (tek dosyalik torrent)
+/// silinir ve ardindan **bos** alt klasor temizlenir. `remove_dir` asla
+/// ozyinelemeli degil: icinde bir sey varsa hata doner ve yutulur, kullanici
+/// verisi korunur.
+async fn delete_item_paths(item: &Download) {
+    let path = item
+        .file_path
+        .clone()
+        .unwrap_or_else(|| item.dir.join(&item.filename));
+    let _ = tokio::fs::remove_file(path).await;
+    if item.kind == Kind::Torrent {
+        let _ = tokio::fs::remove_dir(&item.dir).await;
+    }
+}
+
 /// Torrent ekleme yolu: motor varsa dogrudan baslatir.
 async fn add_torrent(
     state: &Arc<AppState>,
@@ -1131,12 +1200,19 @@ async fn add_torrent(
     if !settings.torrent_enabled {
         return Err("Torrent motoru kapalı. Ayarlardan açabilirsiniz.".into());
     }
-    let dir = options
+    let root = options
         .dir
         .clone()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or_else(|| settings.download_dir.clone());
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Klasor olusturulamadi: {e}"))?;
+    std::fs::create_dir_all(&root).map_err(|e| format!("Klasor olusturulamadi: {e}"))?;
+
+    // Her torrent kendi alt klasorunde yasar. Klasor burada, kayit aninda
+    // sabitlenir; `resume_torrents` kayitli `dir`'i aynen kullanir.
+    // `id` tek uretilir: klasor adi ile `Download.id` ayrismasin.
+    let id = uuid::Uuid::new_v4().to_string();
+    let folder = torrent_folder_name_for(source).await;
+    let dir = torrent_record_dir(&root, folder.as_deref(), &id);
 
     let filename = options
         .filename
@@ -1144,7 +1220,7 @@ async fn add_torrent(
         .or_else(|| crate::extract::torrent_name_hint(source))
         .unwrap_or_else(|| "torrent".into());
     let item = Download {
-        id: uuid::Uuid::new_v4().to_string(),
+        id,
         url: source.to_string(),
         filename: util::sanitize_filename(&filename),
         dir,
@@ -1482,11 +1558,7 @@ pub async fn remove(state: &Arc<AppState>, id: &str, delete_file: bool) -> Resul
     state.progress.lock().unwrap().remove(id);
     http::remove_dir(&state.parts_dir(id)).await;
     if delete_file {
-        let path = item
-            .file_path
-            .clone()
-            .unwrap_or_else(|| item.dir.join(&item.filename));
-        let _ = tokio::fs::remove_file(path).await;
+        delete_item_paths(&item).await;
     }
     // Telefondan yüklenen `.torrent` kopyası: kayıt gidince dosya da gitsin.
     // Aksi hâlde `torrents/` klasörü her silinen torrent için bir dosya biriktirir.
@@ -2024,5 +2096,125 @@ mod tests {
         let body = notify_body("dosya.iso", Some(&err));
         assert!(body.starts_with("dosya.iso: "));
         assert!(body.chars().count() <= 80 + 2 + 140);
+    }
+
+    /// Kayit aninda hesaplanan alt klasor: ad varsa `parent/<ad>`, yoksa
+    /// `parent/<id>`. Tehlikeli ad kok disina cikamaz.
+    #[test]
+    fn torrent_kaydi_alt_klasor_alir() {
+        let parent = tempfile::tempdir().unwrap();
+        let id = "abc";
+        let dir = torrent_record_dir(parent.path(), Some("Ubuntu 24.04"), id);
+        assert_eq!(dir, parent.path().join("Ubuntu 24.04"));
+        // Ad yoksa id kullanilir.
+        let dir2 = torrent_record_dir(parent.path(), None, id);
+        assert_eq!(dir2, parent.path().join("abc"));
+        // Tehlikeli ad temizlenir.
+        let dir3 = torrent_record_dir(parent.path(), Some("..\\..\\etc"), id);
+        assert!(dir3.starts_with(parent.path()), "{dir3:?}");
+        assert_eq!(dir3.parent().unwrap(), parent.path(), "alt klasor olmali");
+    }
+
+    /// Kayitli `dir` resume'da AYNEN kullanilir; yeniden hesaplanmaz.
+    ///
+    /// Yukseltme sonrasi eski kayitlarin klasoru degisirse yarim torrent bos
+    /// bir klasore bakar, hash kontrolu bir sey bulamaz ve bastan indirir.
+    /// Bu test o sozlesmeyi kilitler: `downloads.json` tur atinca `dir` ayni.
+    #[test]
+    fn yarim_torrent_kendi_klasorunde_devam_eder() {
+        // Kayitli dir resume'da AYNEN kullanilir; yeniden hesaplanmaz.
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("flat"); // eski duz klasor
+        std::fs::create_dir_all(&legacy).unwrap();
+        let mut store = Store::load(dir.path());
+        let mut item = sample("t");
+        item.kind = Kind::Torrent;
+        item.dir = legacy.clone();
+        item.status = Status::Downloading;
+        item.file_path = None;
+        store.items = vec![item];
+        store.save().unwrap();
+
+        let reloaded = Store::load(dir.path());
+        assert_eq!(reloaded.items[0].dir, legacy, "kayitli klasor degismedi");
+    }
+
+    /// Yerel `.torrent` varsa ad bencode `info.name`'den; magnet'te `dn=`'den.
+    /// Boylece klasor adi bilinmedigi durumda kayit id'sine dusulur.
+    #[tokio::test]
+    async fn yerel_torrent_klasor_adi_bayttan_gelir() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.torrent");
+        // d 4:info d 4:name 6:"Klasor" e e
+        std::fs::write(&path, b"d4:infod4:name6:Klasoree").unwrap();
+        let source = path.to_str().unwrap();
+        assert_eq!(
+            torrent_folder_name_for(source).await.as_deref(),
+            Some("Klasor")
+        );
+
+        // Olmayan dosya: bayt okunmaz; URL ipucu cozulemezse genel ad kalir.
+        let missing = dir.path().join("yok.torrent");
+        assert_eq!(
+            torrent_folder_name_for(missing.to_str().unwrap())
+                .await
+                .as_deref(),
+            Some("torrent"),
+            "okunamayan yerel yol icin genel ad"
+        );
+
+        assert_eq!(
+            torrent_folder_name_for("magnet:?xt=urn:btih:abc").await,
+            None,
+            "dn= yoksa kayit id'si kullanilir"
+        );
+        assert_eq!(
+            torrent_folder_name_for("magnet:?xt=urn:btih:abc&dn=Ad%20Bir")
+                .await
+                .as_deref(),
+            Some("Ad Bir")
+        );
+    }
+
+    /// Silmede: torrent'in bosaltilan klasoru silinir, **dolu** klasor ve
+    /// kullanici verisi asla silinmez; torrent olmayan kayitta klasor elde
+    /// tutulur (`remove_dir` ozyinelemeli degil).
+    #[tokio::test]
+    async fn torrent_silmede_bos_klasor_temizlenir_dolu_klasor_kalir() {
+        let parent = tempfile::tempdir().unwrap();
+
+        // Bos torrent klasoru: silinir.
+        let empty = parent.path().join("bos-torrent");
+        std::fs::create_dir_all(&empty).unwrap();
+        let mut item = sample("t");
+        item.kind = Kind::Torrent;
+        item.dir = empty.clone();
+        item.file_path = None;
+        delete_item_paths(&item).await;
+        assert!(!empty.exists(), "bos torrent klasoru silinmeli");
+
+        // Dolu torrent klasoru: KALIR (asla ozyinelemeli silme).
+        let full = parent.path().join("dolu-torrent");
+        std::fs::create_dir_all(&full).unwrap();
+        std::fs::write(full.join("kullanici.bin"), b"veri").unwrap();
+        let mut item2 = sample("t2");
+        item2.kind = Kind::Torrent;
+        item2.dir = full.clone();
+        item2.file_path = None;
+        delete_item_paths(&item2).await;
+        assert!(full.join("kullanici.bin").exists(), "veri korunmali");
+        assert!(full.exists(), "dolu klasor silinmemeli");
+
+        // Torrent olmayan kayit: klasor silinmez, yalniz dosya yolu denenir.
+        let http_dir = parent.path().join("http");
+        std::fs::create_dir_all(&http_dir).unwrap();
+        let file = http_dir.join("f.bin");
+        std::fs::write(&file, b"veri").unwrap();
+        let mut item3 = sample("h");
+        item3.dir = http_dir.clone();
+        item3.file_path = Some(file.clone());
+        delete_item_paths(&item3).await;
+        assert!(!file.exists(), "HTTP dosyasi silinmeli");
+        assert!(http_dir.exists(), "HTTP klasoru silinmemeli");
     }
 }

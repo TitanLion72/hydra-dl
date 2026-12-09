@@ -77,7 +77,6 @@ pub fn unique_path(dir: &Path, filename: &str) -> PathBuf {
 /// Tek bir yol bileseni uretir; hicbir zaman ayirici icermez.
 /// `".."`, `"."`, surucu oneki, UNC, kontrol karakterleri reddedilir.
 /// Bos/tamamen gecersiz girdi `"download"` doner. 120 bayta kirpilir.
-#[allow(dead_code)] // Yeni indirme akisinda kullanilacak (bir sonraki dilim).
 pub fn safe_component(raw: &str) -> String {
     // Ayiricilar ve kontrol karakterleri `_` olur, rezerve adlar korunur.
     let mut name = sanitize_filename(raw);
@@ -116,7 +115,6 @@ pub fn safe_component(raw: &str) -> String {
 
 /// Alt klasor adi: `safe_component(name)`; bu ad zaten varsa
 /// `"<ad> (2)"`, `"<ad> (3)"` … ilk bos olani doner.
-#[allow(dead_code)] // Yeni indirme akisinda kullanilacak (bir sonraki dilim).
 pub fn unique_folder(parent: &Path, name: &str) -> PathBuf {
     let base = safe_component(name);
     let first = parent.join(&base);
