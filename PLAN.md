@@ -131,6 +131,14 @@ v0.2 = "IDM'den iyi" temeli. Sıra bağımlılığa göre; üstteki bitmeden alt
 - [ ] **Bilinen sınır**: aynı torrent iki kez eklenirse iki kayıt tek motor handle'ını
       paylaşır; birini "dosyalarıyla sil" diğerini de etkileyebilir. Doğru çözüm ikinci
       eklemeyi reddetmek (v1.0 sonrası).
+- [x] **Arayüz kimliği (v1.0 dilimi, kısmi):** kart listesi → **kuyruk** (düz satırlar,
+      1 px ayırıcı, nötr ikon, ad tek yarı-kalın öğe), tek vurgu rengi (indigo), AA
+      kontrast (metin yüzeyine karşı ölçülüyor), `:focus-visible` halkası,
+      `prefers-reduced-motion`, ekleme çubuğu 7 → 4 kontrol (`Seçenekler` menüsü),
+      **sağ detay paneli** (`#files-sheet` kaldırıldı — tek yol), yeni uygulama ikonu ve
+      logo. Tasarım danışması: `docs/design-consult-codex.md`.
+- [ ] **`main.ts` modülerleştirme (devam):** `src/ui/dom.ts` + `format.ts` çıkarıldı;
+      kalan bloklar (liste, inceleme, ayarlar) henüz taşınmadı — `main.ts` ~2370 satır.
 - [ ] Linux/macOS deneysel hedefler
 
 ## Bilinçli olarak yapılmayacaklar

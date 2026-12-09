@@ -57,12 +57,25 @@ daha kötüydü). Doğru çözüm ikinci eklemeyi reddetmek → v1.0 sonrası. `
   doğrulandı. İstersen kendin koş: uygulamayı aç, bir `.torrent` ekle →
   `Downloads/<ad>/` altında dosyalar; aynısını tekrar ekle → `<ad> (2)/`.
 - **v0.9.0 yayınlanmadı.** `node tools/release.mjs 0.9.0` (anahtar parolası sorulur).
-
 ## Sıradaki (v1.0.0)
 
-`main.ts` 2341 satır → `src/ui/*` modülleri (davranış değişmeden, commit başına yeşil) ·
-tema (tipografi + nötr renk + AA kontrast) · sağ detay paneli (`#files-sheet` yerine) ·
-klavye taraması. Plan: görev 7–10.
+**Bitti:** tema (nötr + tek indigo vurgu + AA kontrast), kuyruk düzeni (kart → düz satır),
+ekleme çubuğu 7 → 4 kontrol, sağ detay paneli (`#files-sheet` kaldırıldı), erişilebilirlik
+taraması (klavye + `:focus-visible` + `prefers-reduced-motion` + canlı bölge), yeni ikon/logo.
+
+**Kalan:** `main.ts` modül bölünmesi — `src/ui/dom.ts` + `format.ts` çıktı; liste, inceleme
+ve ayarlar blokları henüz taşınmadı (`main.ts` ~2370 satır).
+
+## Codex danışması (nasıl kullanıldı)
+
+```powershell
+# Tasarim danismasi (salt okunur, dosyaya dokunmaz):
+Get-Content <prompt.md> -Raw | codex exec -s read-only -i <ekran-goruntusu.png> -
+# Gorsel uretimi:
+Get-Content <prompt.md> -Raw | codex exec -s workspace-write --enable image_generation -
+```
+
+Sonuç: `docs/design-consult-codex.md`.
 
 ## Nasıl devam edilir
 

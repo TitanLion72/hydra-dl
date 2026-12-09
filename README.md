@@ -45,6 +45,9 @@ yerel web arayüzüyle birlikte gelir. Arayüz Türkçe ve koyu temalıdır.
   **kendi alt klasörüne** iner (`<ad>`, ad çakışırsa `<ad> (2)`); klasör kayıt anında
   belirlenir, yükseltmeden sonra yarım indirme kendi klasöründe devam eder.
 - **Nereye** — ekleme çubuğundan bu indirmenin klasörünü tek tıkla seç.
+- **Kuyruk görünümü** — indirmeler kart değil tek liste; ad, boyut ve hız her satırda
+  aynı yerde. Satıra tıklayınca sağdan **detay paneli** açılır (kaynak, konum, hata);
+  torrent'te dosya seçimi oradadır.
 
 ### Tarayıcı ve telefon
 

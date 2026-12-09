@@ -2,7 +2,7 @@
 
 > Yeni oturum: **önce bu dosyayı oku**, sonra `git status`. Bitirdiğin dilimi en alta 10 satır yaz.
 
-**Son güncelleme:** 2026-12-09 · v0.9.0 · AGPL-3.0-or-later
+**Son güncelleme:** 2026-12-09 · v0.9.0 + arayüz kimliği · AGPL-3.0-or-later
 
 ---
 
@@ -36,43 +36,43 @@ gerçek klasörü yerine `(2)`'yi gösteriyordu; (4) `#probe-dir` klasörü gös
 **Canlı GUI testi yapılmadı:** `tauri dev` kullanıcının gerçek `downloads.json`'ına dokunur.
 Gerçek `.torrent` fikstürüyle fonksiyon düzeyinde doğrulandı.
 
-## Doğrulanmış (bu oturum, kanıt var)
+## Arayüz kimliği (aynı oturum, v1.0 dilimi)
+
+Tasarım kararları **Codex CLI** danışmasıyla (`docs/design-consult-codex.md`): teşhis
+"renk değil **kart düzeni**" oldu.
+
+| Değişiklik | Kanıt |
+|---|---|
+| Kart listesi → kuyruk: düz satır, 1 px ayırıcı, nötr ikon, ad tek 600 öğe | ekran görüntüsü; `virtual.ts` 79/8 → 68/0 |
+| Tek vurgu (indigo), gradyan/parıltı yok, AA kontrast **metnin yüzeyine** karşı | harness: `--muted-2` 3.83 → 4.59 |
+| `:focus-visible` halkası, `prefers-reduced-motion`, toast `role=status` | harness klavye senaryosu |
+| Ekleme çubuğu 7 → 4 kontrol (`Seçenekler` menüsü: tür + klasör + toplu) | harness |
+| Sağ detay paneli; `#files-sheet` **kaldırıldı** (tek yol) | harness: `#files-sheet` sayısı 0 |
+| Yeni uygulama ikonu + logo (Codex `image_generation`, 1024px → 32/128/256/512/.ico) | 32×32 gözle doğrulandı |
+
+**Kalan:** `main.ts` modül bölünmesi (`ui/dom.ts` + `format.ts` çıktı; liste/inceleme/ayarlar
+henüz taşınmadı). Kapılar: 205 Rust testi + fmt + clippy + build + harness + web-ui +
+i18n 25 + links 27 + virtual 28 + schedule 24 + updater 17 + eklenti 30 + security — hepsi PASS.
+
+## Doğrulanmış (önceki oturumlar, kanıt var)
 
 | Ne | Kanıt |
 |---|---|
-| Rust testleri + clippy | `cargo test` → **167 passed** (1 ağ testi `#[ignore]`); clippy `-D warnings` → 0 |
-| Arayüz derlemesi | `npm run build` → temiz (≈65.7 kB JS) |
-| Segmentli indirme | `node tools/e2e.mjs` → 16 MB, sha256 eşleşti; 503'lü kaynak da ✓; kendi kayıtlarını siler |
-| Web API + SSE | `node tools/web-smoke.mjs --port 6790` → "TÜMÜ GEÇTİ" |
-| Yerelleştirme | `test-i18n` 25/25, `audit-i18n` envanter 293/293; canlı `PUT /settings {language}` kalıcı |
-| **yt-dlp kurulumu / YouTube** | kurulum 7 sn (`2026.10.21`); 4K probe 49 format; 360p 33 MB MP4 indi |
-| **Torrent (yasal)** | Ubuntu 24.04 3.1 GB @5 MB/s, 800 peer; Big Buck Bunny magnet 264 MB; 4 yarım indirmeyle çökmeden devam |
-| **Torrent duraklat/devam** | `paused` → hız 0, `resume` → sürdü |
-| LAN erişimi | `http://<LAN-IP>:6790/health` → 200 |
-| Masaüstü UI | `tools/ui-harness` → dil senaryosu + torrent dosya seçimi, konsol hatası yok |
-| Telefon arayüzü | `node tools/web-ui-check.mjs` → PASS (EN→TR, yt-dlp, torrent, retry) |
-| **Yeniden deneme** | 503×2→başarı, `Retry-After` beklendi, 404 → tekrar yok |
-| **Yol okuma açığı (kapandı)** | `GET /C:/Windows/win.ini` → 400, `/..%2f..%2fAGENTS.md` → 400 |
-| **Güvenlik taraması** | `node tools/security-check.mjs` → PASS |
-| **cargo audit** | exit 0 (1 gerekçeli istisna: ringbuf/librqbit-utp) |
-| **Tray (canlı)** | `/health` → `"tray":true`; WM_CLOSE → pencere gizlendi, indirmeler sürdü |
-| **Geçmişte arama/sıralama** | masaüstü + telefon harness: süzme, sıralama, tercih kalıcı |
-| **Ayarlar hızı** | yt-dlp `--version` 2,2 sn → 5 dk önbellek + anında çekmece: **58 ms** |
-| **HLS / DASH** | 13 HLS + 9 MPD testi; canlı HLS: şifresiz, AES-128, DRM→400, duraklat→devam |
-| **Ağ yakalama** | `net-capture-check.mjs` gerçek Edge: m3u8/mpd/mp4 yakalandı, 16/16 |
-| **HTTPS** | `check-web-tls.mjs` → 21/21 (SAN, http reddi, token 401→200) |
-| **Toplu içe aktarma / sanal liste** | `test-links` 27, `test-virtual` 28; 300 kayıtta DOM'da **14 satır** |
-| **Dayanıklılık (0.6.x)** | kopan bağlantı, atomik bitiş, `.hydra-tmp` sızıntısı, disk dolu, HLS parça retry; `soak.mjs` 20 dosya / 122 MB sha256 ✓ |
+| Segmentli indirme | `tools/e2e.mjs` → 16 MB sha256 ✓ |
+| Web API + SSE, LAN, tray, HTTPS | `web-smoke`, `check-web-tls` 21/21 |
+| yt-dlp / YouTube | kurulum 7 sn; 4K probe 49 format; 360p indi |
+| Torrent (yasal) | Ubuntu 24.04 3.1 GB; Big Buck Bunny 264 MB; 4 yarım indirmeyle devam |
+| HLS / DASH | 13 HLS + 9 MPD; canlı HLS, AES-128, DRM→400 |
+| Güvenlik / audit | `security-check` PASS, `cargo audit` exit 0 |
 
-## Bu oturumda düzeltilen gerçek hatalar
+Detay: `docs/HISTORY.md`. Bu oturumun ayrıntıları yukarıda.
 
-Tam liste ve kök nedenler: [`docs/HISTORY.md`](docs/HISTORY.md) (25 madde).
+## Önceki oturumlarda düzeltilen gerçek hatalar
 
-- **Güvenlik**: web sunucusu kök dışını servis ediyordu; token koruması 2 ucu atlıyordu;
-  localhost CSRF açıktı.
-- **Dayanıklılık (0.6.x)**: `.hydra-tmp` sızıntısı, HLS/DASH'te hiç yeniden deneme
-  olmaması, askıda kalan sunucuda sonsuz asılma (indirme **ve** probe).
-- Diğer: 429/503 + `Retry-After`, torrent dosya seçimi, ağ yakalamada sekme başına kuyruk.
+Tam liste: [`docs/HISTORY.md`](docs/HISTORY.md) (25 madde). Öne çıkanlar: web sunucusu kök
+dışını servis ediyordu; token koruması 2 ucu atlıyordu; localhost CSRF; `.hydra-tmp`
+sızıntısı; HLS/DASH'te yeniden deneme yokluğu; askıda sunucuda sonsuz asılma.
+Diğer: 429/503 + `Retry-After`, torrent dosya seçimi, ağ yakalamada sekme başına kuyruk.
 
 ## Bilinen açık uçlar
 
