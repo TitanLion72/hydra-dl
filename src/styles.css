@@ -1,24 +1,52 @@
 :root {
   color-scheme: dark;
-  --bg: #070c15;
-  --bg-soft: #0b1320;
-  --panel: rgba(17, 26, 43, 0.72);
-  --panel-solid: #111a2b;
-  --line: rgba(148, 163, 184, 0.14);
-  --line-strong: rgba(148, 163, 184, 0.24);
-  --text: #e7eefb;
-  --muted: #8ea1ba;
-  --muted-2: #64748b;
-  --accent: #22d3ee;
-  --accent-2: #8b5cf6;
+
+  /* --- Yuzeyler: notr, maviye calan koyu gri (neon parilti yok) --- */
+  --bg: #0d1117;
+  --bg-soft: #131a23;
+  --panel: rgba(22, 30, 40, 0.78);
+  --panel-solid: #161e28;
+  --line: rgba(148, 163, 184, 0.13);
+  --line-strong: rgba(148, 163, 184, 0.26);
+
+  /* --- Metin: AA kontrast (koyu zeminde) --- */
+  --text: #eef2f7;
+  --muted: #9aa8ba;
+  --muted-2: #6b7a8d;
+
+  /* --- Tek vurgu rengi: indigo. Ikinci vurgu yalniz gradyan ipucu. --- */
+  --accent: #7c9cff;
+  --accent-2: #a78bfa;
+  --accent-ink: #0d1117;
+
+  /* --- Durum renkleri: koyu zeminde AA (>= 4.5) --- */
   --ok: #4ade80;
   --warn: #fbbf24;
-  --err: #f87171;
-  --radius: 14px;
-  --shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
-  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-  font-size: 14px;
+  --err: #fca5a5;
+  /* Tek ad: yeni kod `--danger` kullanir; `--err` geriye uyum icin alias. */
+  --danger: #fca5a5;
+
+  /* --- Tipografi olcegi --- */
+  --font-ui: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --fs-xs: 11.5px;
+  --fs-sm: 12.5px;
+  --fs-md: 14px;
+  --fs-lg: 17px;
+  --fs-xl: 22px;
+
+  /* --- Olcu --- */
+  --radius: 10px;
+  --radius-sm: 7px;
+  --shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  --ring: 2px solid var(--accent);
+  --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+  --dur: 140ms;
+
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
 }
+
 
 * {
   box-sizing: border-box;
@@ -31,14 +59,24 @@ body {
 }
 
 body {
+  /* Tek, cok hafif isik kaynagi: ust kenarda soguk bir hale. Neon yok. */
   background:
-    radial-gradient(1000px 520px at 8% -10%, rgba(34, 211, 238, 0.16), transparent 60%),
-    radial-gradient(900px 520px at 95% 0%, rgba(139, 92, 246, 0.16), transparent 55%),
-    radial-gradient(700px 400px at 50% 120%, rgba(34, 211, 238, 0.06), transparent 60%),
+    radial-gradient(1200px 420px at 50% -220px, rgba(124, 156, 255, 0.13), transparent 70%),
     var(--bg);
   color: var(--text);
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Sayilar hizalansin: boyut, hiz, yuzde sutun halinde kaymasin. */
+.amount,
+.speed,
+.eta,
+.seg-info,
+.throughput,
+.file-size {
+  font-variant-numeric: tabular-nums;
 }
 
 button,
@@ -46,6 +84,25 @@ input,
 select {
   font: inherit;
   color: inherit;
+}
+
+/* Klavyeyle gezinirken her kontrol gorunur bir halka almali.
+   Fare tiklamasinda cikmaz (`:focus-visible`). */
+:where(button, input, select, textarea, a, summary, [tabindex]):focus-visible {
+  outline: var(--ring);
+  outline-offset: 2px;
+}
+
+/* Hareket azaltma tercihi: tum gecis ve animasyonlar kapanir. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 button {
@@ -111,9 +168,9 @@ svg {
   width: 46px;
   height: 46px;
   border-radius: 14px;
-  background: linear-gradient(160deg, #0e1b2e, #0a1120);
-  border: 1px solid rgba(34, 211, 238, 0.28);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3) inset, 0 8px 22px rgba(34, 211, 238, 0.12);
+  background: var(--bg-soft);
+  border: 1px solid rgba(124, 156, 255, 0.28);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35) inset;
 }
 
 .mark .dot {
@@ -127,14 +184,14 @@ svg {
   background: var(--accent);
   left: 9px;
   top: 10px;
-  box-shadow: 0 0 10px rgba(34, 211, 238, 0.8);
+  box-shadow: none;
 }
 
 .mark .c2 {
   background: var(--ok);
   right: 9px;
   top: 10px;
-  box-shadow: 0 0 10px rgba(74, 222, 128, 0.7);
+  box-shadow: none;
 }
 
 .mark .c3 {
@@ -142,7 +199,7 @@ svg {
   left: 50%;
   top: 6px;
   transform: translateX(-50%);
-  box-shadow: 0 0 10px rgba(139, 92, 246, 0.8);
+  box-shadow: none;
 }
 
 .mark-arrow {
@@ -156,16 +213,14 @@ svg {
 
 .brand-text h1 {
   margin: 0;
-  font-size: 21px;
-  letter-spacing: -0.02em;
-  font-weight: 650;
+  font-size: var(--fs-xl);
+  letter-spacing: -0.03em;
+  font-weight: 700;
 }
 
 .brand-text h1 span {
-  background: linear-gradient(90deg, var(--accent), var(--accent-2));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  /* Tek vurgu rengi; gradyan marka yerine tipografiyle ayrisir. */
+  color: var(--accent);
 }
 
 .brand-text p {
@@ -209,16 +264,18 @@ svg {
 }
 
 .primary {
-  background: linear-gradient(135deg, var(--accent), #38bdf8 55%, var(--accent-2));
+  /* Tek renk, parilti yok: birincil eylem "en parlak" degil "en net" olmali. */
+  background: var(--accent);
   border: none;
-  color: #04121a;
+  color: var(--accent-ink);
   font-weight: 650;
   padding: 9px 17px;
-  box-shadow: 0 8px 22px rgba(34, 211, 238, 0.22);
+  box-shadow: none;
+  transition: filter var(--dur) var(--ease);
 }
 
 .primary:hover {
-  filter: brightness(1.06);
+  filter: brightness(1.08);
 }
 
 .primary svg {
@@ -228,7 +285,7 @@ svg {
 }
 
 .primary.busy {
-  background: linear-gradient(135deg, #155e75, #4c1d95);
+  background: var(--muted-2);
   color: var(--text);
 }
 
@@ -281,7 +338,7 @@ svg {
 
 .icon-only.accent:hover {
   color: var(--accent);
-  border-color: rgba(34, 211, 238, 0.4);
+  border-color: rgba(124, 156, 255, 0.4);
 }
 
 .icon-only.danger:hover {
@@ -331,8 +388,8 @@ svg {
 }
 
 .url-field:focus-within {
-  border-color: rgba(34, 211, 238, 0.55);
-  box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.08);
+  border-color: rgba(124, 156, 255, 0.55);
+  box-shadow: 0 0 0 4px rgba(124, 156, 255, 0.08);
 }
 
 .url-icon {
@@ -425,13 +482,13 @@ svg {
 }
 
 .chip.active {
-  background: rgba(34, 211, 238, 0.12);
+  background: rgba(124, 156, 255, 0.12);
   color: var(--accent);
-  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.24) inset;
+  box-shadow: 0 0 0 1px rgba(124, 156, 255, 0.24) inset;
 }
 
 .chip.active b {
-  background: rgba(34, 211, 238, 0.18);
+  background: rgba(124, 156, 255, 0.18);
   color: var(--accent);
 }
 
@@ -457,7 +514,7 @@ svg {
 }
 
 .search-field:focus-within {
-  border-color: var(--accent, #38bdf8);
+  border-color: var(--accent, var(--accent-2));
   background: rgba(255, 255, 255, 0.04);
 }
 
@@ -563,8 +620,8 @@ svg {
   border-radius: 11px;
   display: grid;
   place-items: center;
-  background: rgba(34, 211, 238, 0.08);
-  border: 1px solid rgba(34, 211, 238, 0.16);
+  background: rgba(124, 156, 255, 0.08);
+  border: 1px solid rgba(124, 156, 255, 0.16);
   color: var(--accent);
 }
 
@@ -575,8 +632,8 @@ svg {
 
 .type-icon[data-kind="video"],
 .type-icon[data-kind="media"] {
-  background: rgba(139, 92, 246, 0.1);
-  border-color: rgba(139, 92, 246, 0.22);
+  background: rgba(167, 139, 250, 0.1);
+  border-color: rgba(167, 139, 250, 0.22);
   color: #a78bfa;
 }
 
@@ -630,8 +687,8 @@ svg {
 
 .badge.b-downloading {
   color: var(--accent);
-  background: rgba(34, 211, 238, 0.1);
-  border-color: rgba(34, 211, 238, 0.2);
+  background: rgba(124, 156, 255, 0.1);
+  border-color: rgba(124, 156, 255, 0.2);
 }
 
 .badge.b-completed {
@@ -688,10 +745,10 @@ svg {
 }
 
 .bar {
-  margin-top: 8px;
-  height: 5px;
+  margin-top: 9px;
+  height: 4px;
   border-radius: 999px;
-  background: rgba(148, 163, 184, 0.12);
+  background: rgba(148, 163, 184, 0.14);
   overflow: hidden;
 }
 
@@ -699,47 +756,31 @@ svg {
   height: 100%;
   width: 0;
   border-radius: inherit;
-  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  /* Tek renk ilerleme: gradyan yok, durum rengi zaten dolguda. */
+  background: var(--accent);
   transition: width 0.35s linear;
   position: relative;
 }
 
-.row[data-status="downloading"] .fill::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
-  animation: shimmer 1.8s infinite;
-}
-
-@keyframes shimmer {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(100%);
-  }
-}
-
 .row[data-status="paused"] .fill,
 .row[data-status="queued"] .fill {
-  background: linear-gradient(90deg, #b45309, var(--warn));
+  background: var(--warn);
 }
 
 .row[data-status="failed"] .fill,
 .row[data-status="cancelled"] .fill {
-  background: linear-gradient(90deg, #991b1b, var(--err));
+  background: var(--err);
 }
 
 .row[data-status="completed"] .fill {
-  background: linear-gradient(90deg, #16a34a, var(--ok));
+  background: var(--ok);
 }
 
 .row.indeterminate .fill {
   background: repeating-linear-gradient(
     115deg,
-    rgba(34, 211, 238, 0.9) 0 12px,
-    rgba(139, 92, 246, 0.9) 12px 24px
+    var(--accent) 0 12px,
+    transparent 12px 24px
   );
   background-size: 48px 100%;
   animation: slide 0.9s linear infinite;
@@ -789,13 +830,13 @@ svg {
 }
 
 .pick input:hover {
-  border-color: rgba(34, 211, 238, 0.45);
+  border-color: rgba(124, 156, 255, 0.45);
 }
 
 .pick input:checked {
   background: var(--accent);
   border-color: var(--accent);
-  background-image: linear-gradient(180deg, var(--accent), var(--accent-2));
+  background-image: none;
 }
 
 .pick input:checked::after {
@@ -810,8 +851,8 @@ svg {
 }
 
 .row.selected {
-  border-color: rgba(34, 211, 238, 0.4);
-  background: linear-gradient(180deg, rgba(34, 211, 238, 0.09), rgba(13, 21, 34, 0.7));
+  border-color: rgba(124, 156, 255, 0.4);
+  background: linear-gradient(180deg, rgba(124, 156, 255, 0.09), rgba(13, 21, 34, 0.7));
 }
 
 /* Sanal liste: satırlar mutlak konumlanır, liste toplam yüksekliği taşır. */
@@ -834,7 +875,7 @@ svg {
   gap: 8px;
   padding: 8px 12px;
   margin: 0 4px 8px 0;
-  border: 1px solid rgba(34, 211, 238, 0.25);
+  border: 1px solid rgba(124, 156, 255, 0.25);
   border-radius: var(--radius);
   background: rgba(12, 24, 38, 0.92);
   backdrop-filter: blur(8px);
@@ -920,12 +961,12 @@ svg {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: rgba(34, 211, 238, 0.4);
+  background: rgba(124, 156, 255, 0.4);
   animation: bob 1.8s ease-in-out infinite;
 }
 
 .empty-mark span:nth-child(2) {
-  background: rgba(139, 92, 246, 0.45);
+  background: rgba(167, 139, 250, 0.45);
   animation-delay: 0.2s;
 }
 
@@ -1090,7 +1131,7 @@ svg {
 }
 
 .field input:focus {
-  border-color: rgba(34, 211, 238, 0.45);
+  border-color: rgba(124, 156, 255, 0.45);
 }
 
 /* Inceleme paneli: klasor alani + "Değiştir" dugmesi yan yana. */
@@ -1137,7 +1178,7 @@ svg {
 }
 
 .field textarea:focus {
-  border-color: rgba(34, 211, 238, 0.45);
+  border-color: rgba(124, 156, 255, 0.45);
 }
 
 /* Toplu içe aktarma: bağlantı olmayan satırların uyarı listesi. */
@@ -1224,7 +1265,7 @@ svg {
 }
 
 .switch input:checked + .track {
-  background: rgba(34, 211, 238, 0.5);
+  background: rgba(124, 156, 255, 0.5);
 }
 
 .switch input:checked + .track::after {

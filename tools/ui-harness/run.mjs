@@ -1266,6 +1266,81 @@ export async function check() {
     check(await page.locator("#update-strip").isHidden(), "ayar kapaliyken serit gizli");
     apiPatch = "";
 
+    // --- 6b. Tema: kontrast + odak halkasi + hareket tercihi --------------
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => Boolean(window.__hydraCalls), null, { timeout: 20_000 });
+
+    const theme = await page.evaluate(() => {
+      const luminance = (css) => {
+        const nums = css.match(/[\d.]+/g);
+        if (!nums || nums.length < 3) return null;
+        const [r, g, b] = nums.slice(0, 3).map((v) => {
+          const s = Number(v) / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const root = getComputedStyle(document.documentElement);
+      const varName = (name) => root.getPropertyValue(name).trim();
+      // Değişkeni gerçek bir öğeye uygula; tarayıcı color'a çevirsin.
+      const resolve = (name) => {
+        const probe = document.createElement("span");
+        probe.style.color = `var(${name})`;
+        document.body.appendChild(probe);
+        const color = getComputedStyle(probe).color;
+        probe.remove();
+        return color;
+      };
+      const bg = luminance(resolve("--bg"));
+      const ratio = (name) => {
+        const fg = luminance(resolve(name));
+        if (bg == null || fg == null) return 0;
+        return (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05);
+      };
+      const tokens = ["--ok", "--warn", "--danger", "--text", "--muted", "--accent"];
+      const defined = tokens.filter((name) => varName(name).length > 0);
+      return {
+        defined,
+        ratios: Object.fromEntries(tokens.map((name) => [name, Number(ratio(name).toFixed(2))])),
+        fontFamily: getComputedStyle(document.body).fontFamily,
+        fontSize: getComputedStyle(document.documentElement).fontSize,
+      };
+    });
+
+    for (const token of theme.defined) {
+      check(theme.ratios[token] >= 4.5, `${token} kontrasti AA (${theme.ratios[token]})`);
+    }
+    check(theme.defined.includes("--danger"), "--danger tanimli (hata rengi tek ad)");
+    check(/Inter|Segoe UI Variable|system-ui/.test(theme.fontFamily), `govde yazi tipi (${theme.fontFamily.slice(0, 34)})`);
+
+    // Odak halkasi klavyeyle gorunur olmali.
+    const ring = await page.evaluate(() => {
+      const btn = document.querySelector("#add-btn");
+      if (!btn) return null;
+      btn.focus();
+      const cs = getComputedStyle(btn);
+      return { outline: cs.outlineStyle, width: cs.outlineWidth, shadow: cs.boxShadow };
+    });
+    check(
+      ring && (ring.outline !== "none" || ring.shadow !== "none"),
+      `odak halkasi var (outline=${ring?.outline}, shadow=${ring?.shadow !== "none"})`,
+    );
+
+    // Hareket azaltma tercihi gecisleri kapatmali.
+    const reduced = await page.evaluate(() => {
+      const style = [...document.styleSheets]
+        .flatMap((sheet) => {
+          try {
+            return [...sheet.cssRules];
+          } catch {
+            return [];
+          }
+        })
+        .map((rule) => rule.cssText ?? "");
+      return style.some((text) => text.includes("prefers-reduced-motion"));
+    });
+    check(reduced, "prefers-reduced-motion kurali var");
+
     // --- 7. Konsol ---------------------------------------------------------
     if (consoleErrors.length === 0) {
       ok("konsol hatasi yok");
