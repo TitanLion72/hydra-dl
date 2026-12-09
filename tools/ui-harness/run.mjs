@@ -1414,6 +1414,28 @@ export async function check() {
     });
     check(reduced, "prefers-reduced-motion kurali var");
 
+    // --- 6c. Klavye erisilebilirligi -------------------------------------
+    // Etkilesim ogeleri klavyeyle erisilebilir olmali (tabIndex >= 0) ve
+    // hicbir kontrol tabindex=-1 ile klavyeden kacirilmamali.
+    const kb = await page.evaluate(() => {
+      const nodes = [...document.querySelectorAll(
+        "#add-form input, #add-form select, #add-form button, #filters button, #list .row button",
+      )].filter((el) => !el.disabled && el.getClientRects().length > 0);
+      const unreachable = nodes.filter((el) => el.tabIndex < 0).map((el) => el.id || el.textContent?.trim().slice(0, 18));
+      // Canli bolge: okuma ekranlari durum degisimini duysun.
+      const liveRegions = document.querySelectorAll('[aria-live], [role="status"], [role="alert"]').length;
+      // Her dugmenin erisilebilir adi olmali (aria-label ya da metin).
+      const unlabeled = [...document.querySelectorAll("button")].filter((el) => {
+        if (el.getClientRects().length === 0) return false;
+        const label = (el.getAttribute("aria-label") ?? "").trim() || (el.textContent ?? "").trim() || (el.getAttribute("title") ?? "").trim();
+        return label.length === 0;
+      }).length;
+      return { total: nodes.length, unreachable, liveRegions, unlabeled };
+    });
+    check(kb.unreachable.length === 0, `tum kontroller klavyeyle erisilebilir (${kb.total} oge, kacan: ${kb.unreachable.join(",") || "yok"})`);
+    check(kb.unlabeled === 0, `her dugmenin erisilebilir adi var (adsiz: ${kb.unlabeled})`);
+    check(kb.liveRegions > 0, `canli bolge var (${kb.liveRegions})`);
+
     // --- 7. Konsol ---------------------------------------------------------
     if (consoleErrors.length === 0) {
       ok("konsol hatasi yok");
