@@ -862,17 +862,28 @@ fn media_filename_from_title(title: Option<&str>, best: Option<&Format>) -> Opti
     Some(format!("{base}.{ext}"))
 }
 
-pub fn torrent_name_hint(source: &str) -> Option<String> {
-    if let Some(rest) = source.strip_prefix("magnet:?") {
-        for pair in rest.split('&') {
-            if let Some(name) = pair.strip_prefix("dn=") {
-                let decoded = percent_encoding::percent_decode_str(name)
-                    .decode_utf8_lossy()
-                    .to_string();
-                if !decoded.trim().is_empty() {
-                    return Some(crate::util::sanitize_filename(&decoded));
-                }
+/// Magnet baglantisindaki `dn=` (gorunen ad) alanini cozer. Yuzde kodlamasi
+/// cozulur; alan yoksa ya da bos ise `None`. Ad **temizlenmez** (cagiran secer).
+pub fn magnet_display_name(source: &str) -> Option<String> {
+    let rest = source.strip_prefix("magnet:")?;
+    let query = rest.strip_prefix('?').unwrap_or(rest);
+    for pair in query.split('&') {
+        if let Some(name) = pair.strip_prefix("dn=") {
+            let decoded = percent_encoding::percent_decode_str(name)
+                .decode_utf8_lossy()
+                .to_string();
+            if !decoded.trim().is_empty() {
+                return Some(decoded);
             }
+        }
+    }
+    None
+}
+
+pub fn torrent_name_hint(source: &str) -> Option<String> {
+    if source.starts_with("magnet:") {
+        if let Some(name) = magnet_display_name(source) {
+            return Some(crate::util::sanitize_filename(&name));
         }
     }
     crate::util::filename_from_url(source).or_else(|| Some("torrent".into()))
@@ -914,19 +925,9 @@ pub fn torrent_folder_name(source: &str, torrent_bytes: Option<&[u8]>) -> Option
             return Some(name);
         }
     }
-    if let Some(rest) = source.strip_prefix("magnet:") {
-        let query = rest.strip_prefix('?').unwrap_or(rest);
-        for pair in query.split('&') {
-            if let Some(name) = pair.strip_prefix("dn=") {
-                let decoded = percent_encoding::percent_decode_str(name)
-                    .decode_utf8_lossy()
-                    .to_string();
-                if !decoded.trim().is_empty() {
-                    return Some(crate::util::safe_component(&decoded));
-                }
-            }
-        }
-        return None;
+    if source.starts_with("magnet:") {
+        // Ad yoksa `None`: cagiran kayit id'sine duser (uydurma ad uretmeyiz).
+        return magnet_display_name(source).map(|name| crate::util::safe_component(&name));
     }
     torrent_name_hint(source)
 }
