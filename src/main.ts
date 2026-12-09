@@ -36,18 +36,21 @@ import {
   VIRTUAL_THRESHOLD,
   type Layout,
 } from "./virtual";
+import { $, escapeAttr, escapeHtml } from "./ui/dom";
+import {
+  formatBytes,
+  formatDuration,
+  formatEta,
+  formatUptime,
+  kindLabel,
+  shortenUrl,
+} from "./ui/format";
 
 type Filter = "all" | "active" | "queued" | "done" | "failed";
 type Sort = "new" | "old" | "name" | "size" | "status";
 
 const SORT_KEY = "hydra.sort";
 const SORT_OPTIONS: Sort[] = ["new", "old", "name", "size", "status"];
-
-const $ = <T extends Element = HTMLElement>(selector: string): T => {
-  const found = document.querySelector<T>(selector);
-  if (!found) throw new Error(`Element yok: ${selector}`);
-  return found;
-};
 
 const list = $<HTMLUListElement>("#list");
 const empty = $("#empty");
@@ -789,28 +792,6 @@ function updateTitle() {
   document.title = active > 0 ? `Hydra DL — ${active} indirme` : "Hydra DL";
 }
 
-function formatBytes(bytes: number | null | undefined): string {
-  if (bytes == null || !Number.isFinite(bytes)) return "—";
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
-}
-
-function formatEta(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return "az kaldı";
-  if (seconds < 60) return `${Math.ceil(seconds)} sn`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} dk`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours} sa ${minutes % 60} dk`;
-}
-
 function toast(message: string, level: Notice["level"] = "info") {
   const node = document.createElement("div");
   node.className = `toast ${level}`;
@@ -1357,54 +1338,6 @@ async function probeAndOpen() {
   }
 }
 
-function kindLabel(kind: string): string {
-  switch (kind) {
-    case "file":
-      return t("dosya");
-    case "media":
-      return t("medya");
-    case "torrent":
-      return "torrent";
-    case "hls":
-      return t("HLS akışı");
-    case "dash":
-      return t("DASH akışı");
-    case "page":
-      return t("sayfa");
-    default:
-      return kind;
-  }
-}
-
-function formatDuration(seconds: number): string {
-  const total = Math.round(seconds);
-  const minutes = Math.floor(total / 60);
-  const rest = total % 60;
-  return `${minutes}:${String(rest).padStart(2, "0")}`;
-}
-
-function shortenUrl(url: string): string {
-  try {
-    const parsed = new URL(url);
-    const name = parsed.pathname.split("/").filter(Boolean).pop() ?? parsed.hostname;
-    return `${parsed.hostname}/…/${name}`.slice(0, 64);
-  } catch {
-    return url.slice(0, 64);
-  }
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
-function escapeAttr(value: string): string {
-  return escapeHtml(value).replaceAll("'", "&#39;");
-}
-
 addForm.addEventListener("submit", (event) => {
   event.preventDefault();
   void addFromForm();
@@ -1657,13 +1590,6 @@ function bindSettingsForm(source: Settings, appInfo: AppInfo | null) {
     ? `Sürüm ${appInfo.version} · çalışma süresi ${formatUptime(appInfo.uptimeSecs)}`
     : "";
   stateInfo.textContent = appInfo ? tt`Durum dosyası: ${appInfo.statePath}` : "";
-}
-
-function formatUptime(seconds: number): string {
-  if (seconds < 60) return `${seconds} sn`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} dk`;
-  return `${Math.floor(minutes / 60)} sa ${minutes % 60} dk`;
 }
 
 async function openSettings() {
