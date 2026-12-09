@@ -2,7 +2,7 @@
 
 > Yeni oturum: **önce bu dosyayı oku**, sonra `git status`. Bitirdiğin dilimi en alta 10 satır yaz.
 
-**Son güncelleme:** 2026-11-12 · v0.6.0 · AGPL-3.0-or-later
+**Son güncelleme:** 2026-12-09 · v0.9.0 · AGPL-3.0-or-later
 
 ---
 
@@ -14,9 +14,27 @@ telefon için web arayüzü, tarayıcı eklentisi (panel + avcı modu).
 
 **Repo public:** <https://github.com/TitanLion72/hydra-dl> (AGPL-3.0, ilk commit `9495fd4`).
 
-**Kurulu sürüm:** v0.4.1, `%LOCALAPPDATA%\Hydra DL` (eski geçici kurulumlar ve kayıt
-girdisi temizlendi, kullanıcının indirmeleri korundu). Kurulum paketi:
-`src-tauri\target\release\bundle\nsis\Hydra DL_0.4.1_x64-setup.exe`.
+**Kurulu sürüm:** v0.8.1 (`%LOCALAPPDATA%\Hydra DL`); **v0.9.0 kodu hazır, henüz yayınlanmadı**.
+
+## Bu oturum (v0.9.0 — torrent düzeni + ekleme akışı)
+
+| Ne | Kanıt |
+|---|---|
+| Torrent alt klasörü, **kayıt anında atomik** (`create_dir` yarışı yok) | `cargo test` **205**; gerçek `.torrent` ile `(2)` doğrulandı |
+| Yükseltmede yarım torrent sıfırdan inmez (`item.dir` sabit) | `yarim_torrent_kendi_klasorunde_devam_eder` |
+| Silmede boş klasör temizlenir, **kök asla silinmez** | 2 test (eski düz kayıtlar) |
+| `.torrent` adı yerel bencode'dan, **ağ turu yok** | `librqbit-bencode` 9 (`dyn_from_bytes`) |
+| "Nereye" klasör seçimi + `#probe-dir` artık gerçekten gönderiliyor | ui-harness |
+| İnceleme/toplu = erişilebilir modal (`role=dialog`, odak tuzağı, `Esc`, `inert`) | ui-harness |
+| Kapılar | fmt, clippy `-D warnings`, build, harness, web-ui, i18n 25, links 27, virtual 28, schedule 24, updater 17, eklenti 30, security — **hepsi PASS** |
+
+**Bu oturumda bulunan gerçek hatalar:** (1) alt klasör kayıt anında oluşturulmadığı için
+aynı adlı iki torrent tek klasörü paylaşabiliyordu; (2) eski düz kayıtlarda "dosyalarıyla sil"
+**boş indirme kökünü** kaldırabiliyordu; (3) aynı torrent ikinci kez eklenince kayıt motorun
+gerçek klasörü yerine `(2)`'yi gösteriyordu; (4) `#probe-dir` klasörü gösterip göndermiyordu.
+
+**Canlı GUI testi yapılmadı:** `tauri dev` kullanıcının gerçek `downloads.json`'ına dokunur.
+Gerçek `.torrent` fikstürüyle fonksiyon düzeyinde doğrulandı.
 
 ## Doğrulanmış (bu oturum, kanıt var)
 
@@ -106,39 +124,18 @@ kurulup** denenmeli — `tauri dev` yetmez (`docs/TRAPS.md`).
 2. **Dış PR'lar (`smart-screen`, bizim repo değil):** #3 yol enjeksiyonu **doğru** (ham
    soketle 10/10); #1 `audit` kırmızısını gideriyor; #2 çakışıyor ve lockfile'da alakasız
    sürüm değişikliği var. Kullanıcı onayı bekliyor.
-3. **Tamamlanan dilimler:** 0.3.8 toplu içe aktarma (`webapp/links.js`, 12/12 canlı) ·
-   0.3.9 toplu seçim + sanal liste (300 kayıtta DOM'da 14 satır) · 0.4.0 yt-dlp güncelleme
-   (`GET /ytdlp/latest`, 30 dk önbellek) · 0.4.1 ayar yedekleme (token varsayılan dışa
-   yazılmaz, içe aktarma birleştirir) · 0.5.0 TR/EN yerelleştirme (envanter 293/293).
-4. **Dayanıklılık 1 (0.6.0) BİTTİ.** `model::verify_parts` saf (parça indeksi + boyut);
-   kopan bağlantı testi (tekrar dene → kaldığı yerden devam → dosya birebir), eksik
-   parçada hedef dosya **oluşmaz**, `.hydra-tmp` artığı kalmaz (gerçek sızıntıydı).
-5. **Dayanıklılık 2–5 (0.6.1–0.6.7) — BİTTİ, canlı doğrulandı.** Disk dolu (yeniden
-   deneme yok, panik yok) · `tools/soak.mjs` (20 dosya/122 MB sha256) · HLS/DASH parça
-   retry (geçici 4 deneme; 404 hemen döner) · yeniden başlatma tutarlılığı (ilerleme
-   korunur, idempotent) · askıda sunucu (yanıt 30 sn + gövde sessizliği 30 sn + **probe
-   da sınırlı**; tekrar denenmez). `tools/hang-check.mjs` canlı kanıt: 136 sn asılma →
-   62 sn'de net hata, kalıntı yok.
-6. **Otomatik güncelleme — kod BİTTİ, yayın kullanıcıda.** `tauri-plugin-updater`
-   2.14.1; `Settings.updateCheck` (varsayılan açık, masaüstü + telefon anahtarı); açılışta
-   sessiz kontrol (3 sn, kapalıysa hiç ağ yok); "v… hazır · Güncelle / Sonra" şeridi
-   (indiriliyor %, kuruluyor, hata + yeniden dene, yarım kurulum kırmızı şerit); "Sonra"
-   sürümü hatırlar; kurulum öncesi temiz kapanış (duraklat → `Queued` → açılışta devam),
-   başarısız kurulumda `cancel_shutdown` kuyruğu geri açar; `tools/release.mjs`
-   (tek komut, `--dry-run` doğrulandı: 3 dosya, exe+`.sig`+`latest.json`, `%20`'li URL).
-   **YAYINLANDI ve canlı E2E yapıldı:** v0.8.0 (bootstrap, elle kuruldu) + v0.8.1
-   (gerçek güncelleme: şerit çıktı → Güncelle → %81 → kurulum → `/health` 0.8.1).
-   Anahtar `~/.tauri/hydra-dl-updater.key` (parolalı, **yedeklenmeli**). Yayında iki
-   hata yakalandı ve düzeltildi: (a) `gh` boşluğu noktaya çeviriyor → manifest 404,
-   (b) parola istemi readline yüzünden görünmüyordu → yanlış parola.
-7. **0.7.0 dilimi BİTTİ** (kullanıcı isteğiyle sıradaki tüm işler):
-   pano izleme (varsayılan kapalı, yalnız odaktayken, kullanıcının yazdığını ezmez) ·
-   zamanlanmış indirme penceresi (`02:00–06:00`, gece yarısını aşar, çalışanı durdurmaz) ·
-   adil hız paylaşımı (bütçe açık indirmelere bölünür, alt sınır 1 KB/s) ·
-   **HLS canlı akış kaydı + `EXT-X-BYTERANGE`** · kod imzalı NSIS iskeleti
-   (`tools/nsis-sign.mjs`, sertifikasız derleme aynen çalışır). `cargo test` 191.
-8. **Sonra:** kod imzalama sertifikası (senin kararın, ücretli); Linux/macOS deneysel.
-9. Küçükler: `ringbuf` muafiyeti `librqbit-utp` 0.4.9+/0.5.2+ çıkınca kalkar.
+3. **Tamamlanan dilimler:** 0.3.8 toplu içe aktarma · 0.3.9 toplu seçim + sanal liste ·
+   0.4.0 yt-dlp güncelleme · 0.4.1 ayar yedekleme · 0.5.0 TR/EN · 0.6.0–0.6.7 dayanıklılık
+   (detay `docs/HISTORY.md`) · 0.7.0 pano izleme + zamanlanmış indirme + adil hız + HLS canlı.
+4. **Otomatik güncelleme — BİTTİ, yayında.** v0.8.0 (bootstrap) + v0.8.1 (gerçek güncelleme:
+   şerit → Güncelle → %81 → kurulum → `/health` 0.8.1). Anahtar
+   `~/.tauri/hydra-dl-updater.key` (parolalı, **yedeklenmeli**). Yayında düzeltilenler:
+   `gh` boşluğu noktaya çeviriyor (manifest 404), parola istemi görünmüyordu.
+5. **0.9.0 BİTTİ (yayın bekliyor):** torrent alt klasörü + "Nereye" + erişilebilir modallar.
+6. **Sonra:** v1.0.0 görünüm + `main.ts` modülerleştirme (plan hazır:
+   `docs/superpowers/plans/2026-12-09-hardening-ui-plan.md`, görev 7–10) · kod imzalama
+   sertifikası (senin kararın, ücretli) · Linux/macOS deneysel.
+7. Küçükler: `ringbuf` muafiyeti `librqbit-utp` 0.4.9+/0.5.2+ çıkınca kalkar.
 
 ## Oturum kesilirse ilk komut
 

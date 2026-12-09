@@ -120,6 +120,17 @@ v0.2 = "IDM'den iyi" temeli. Sıra bağımlılığa göre; üstteki bitmeden alt
       (`tools/soak.mjs`), `tools/hang-check.mjs`.
 - [x] **Kullanım kolaylığı** (0.7 dilimi): pano izleme, zamanlanmış indirme, adil hız
       paylaşımı, HLS canlı kayıt + `EXT-X-BYTERANGE`.
+- [x] **Torrent düzeni + ekleme akışı** (0.9.0): her torrent kendi alt klasöründe
+      (`<ad>`, çakışmada `<ad> (2)`), klasör **kayıt anında atomik** ayrılır (`create_dir`
+      yarışı yok) ve `item.dir`'e sabitlenir — yükseltmeden sonra yarım torrent kendi
+      klasöründe devam eder, sıfırdan inmez. Silmede boş klasör temizlenir, kök asla
+      silinmez. `.torrent` adı **yerel bencode**'dan (ağ turu yok). Ekleme çubuğunda
+      "Nereye" (klasör seçimi), inceleme panelindeki klasör artık gerçekten gönderiliyor.
+      İnceleme/toplu pencereleri erişilebilir modal (`role=dialog`, odak tuzağı, `Esc`,
+      odak dönüşü, arka plan `inert`).
+- [ ] **Bilinen sınır**: aynı torrent iki kez eklenirse iki kayıt tek motor handle'ını
+      paylaşır; birini "dosyalarıyla sil" diğerini de etkileyebilir. Doğru çözüm ikinci
+      eklemeyi reddetmek (v1.0 sonrası).
 - [ ] Linux/macOS deneysel hedefler
 
 ## Bilinçli olarak yapılmayacaklar

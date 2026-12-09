@@ -41,7 +41,10 @@ yerel web arayüzüyle birlikte gelir. Arayüz Türkçe ve koyu temalıdır.
 ### P2P
 
 - **BitTorrent** — `magnet:` bağlantıları ve `.torrent` dosyaları; torrent'ler normal
-  indirme listesinde görünür, peer/seeder bilgisiyle birlikte izlenir.
+  indirme listesinde görünür, peer/seeder bilgisiyle birlikte izlenir. Her torrent
+  **kendi alt klasörüne** iner (`<ad>`, ad çakışırsa `<ad> (2)`); klasör kayıt anında
+  belirlenir, yükseltmeden sonra yarım indirme kendi klasöründe devam eder.
+- **Nereye** — ekleme çubuğundan bu indirmenin klasörünü tek tıkla seç.
 
 ### Tarayıcı ve telefon
 
@@ -237,6 +240,8 @@ Yerel HTTP sözleşmesi: [`docs/API.md`](docs/API.md).
 - Hız limiti kaba bir global bütçedir; bağlantı başına adil paylaşım yapmaz.
 - TLS doğrulaması `rustls` varsayılanıdır; kurumsal proxy/CA senaryoları test edilmedi.
 - Linux/macOS paketleri deneyseldir; birinci sınıf hedef Windows'tur.
+- Aynı torrent iki kez eklenirse iki kayıt tek motor oturumunu paylaşır; birini
+  "dosyalarıyla sil" diğerinin dosyalarını da kaldırabilir.
 
 ## Yol haritası
 
