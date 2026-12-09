@@ -1021,11 +1021,19 @@ let probeFiles: TorrentFile[] | null = null;
 let probeFilesToken = 0;
 
 const probeFilesBox = $<HTMLElement>("#probe-files");
-const filesSheet = $<HTMLElement>("#files-sheet");
-const filesList = $<HTMLElement>("#files-list");
-const filesSub = $("#files-sub");
-let filesEditId: string | null = null;
-let filesEditSelection: TorrentFile[] = [];
+
+// Sag detay paneli: satira tiklaninca acilir. Dosya secimi yalniz buradadir
+// (eski `#files-sheet` kaldirildi; tek yol).
+const detailPanel = $<HTMLElement>("#detail-panel");
+const detailTitle = $("#detail-title");
+const detailSub = $("#detail-sub");
+const detailMeta = $<HTMLElement>("#detail-meta");
+const detailFilesWrap = $<HTMLElement>("#detail-files-wrap");
+const detailFiles = $<HTMLElement>("#detail-files");
+const detailApply = $<HTMLButtonElement>("#detail-apply");
+let detailId: string | null = null;
+let detailSelection: TorrentFile[] = [];
+let detailCloseTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** Dosya listesini onay kutulariyla cizer; secim degistikce `onChange` cagrilir. */
 function renderFileList(
@@ -1264,57 +1272,104 @@ $("#probe-download").addEventListener("click", async () => {
   }
 });
 
-/* ---------------- Eklenmis torrent'in dosyalarini degistirme ---------------- */
+/* ---------------- Sag detay paneli ---------------- */
 
-let filesCloseTimer: ReturnType<typeof setTimeout> | null = null;
+/** Panelde gosterilecek meta satirlari. Deger `—` ise satir cizilmez. */
+function detailRows(item: Download): Array<[string, string]> {
+  const remaining =
+    item.totalBytes && item.speedBps > 0
+      ? Math.max(0, item.totalBytes - item.downloadedBytes) / item.speedBps
+      : 0;
+  const rows: Array<[string, string]> = [
+    ["Ad", item.filename],
+    ["Kaynak", hostOf(item.url)],
+    [
+      "Boyut",
+      item.totalBytes
+        ? `${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}`
+        : formatBytes(item.downloadedBytes),
+    ],
+    ["Durum", t(STATUS_TEXT[item.status])],
+    ["Hız", item.status === "downloading" && item.speedBps > 0 ? `${formatBytes(item.speedBps)}/s` : "—"],
+    ["Kalan", remaining > 0 ? formatEta(remaining) : "—"],
+  ];
+  // Tam yolu ve hatayi yalnizca varken goster.
+  rows.push(["Konum", item.filePath ?? item.dir]);
+  if (item.error) rows.push(["Hata", item.error]);
+  return rows;
+}
 
-function openFilesSheet(item: Download) {
-  if (!item.torrentFiles?.length) return;
-  filesEditId = item.id;
-  filesEditSelection = item.torrentFiles.map((f) => ({ ...f }));
-  filesSub.textContent = `${item.filename} · ${hostOf(item.url)}`;
-  renderFileList(filesList, filesEditSelection);
-  filesSheet.hidden = false;
-  overlay.hidden = false;
-  if (filesCloseTimer) {
-    clearTimeout(filesCloseTimer);
-    filesCloseTimer = null;
+function renderDetailMeta(item: Download) {
+  const fragment = document.createDocumentFragment();
+  for (const [label, value] of detailRows(item)) {
+    if (!value) continue;
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    // Disaridan gelen metin: `textContent` (asla innerHTML).
+    dd.textContent = value;
+    if (label === "Ad" || label === "Konum") dd.title = value;
+    fragment.append(dt, dd);
   }
-  requestAnimationFrame(() => filesSheet.classList.add("open"));
-  $("#files-apply").focus();
+  detailMeta.replaceChildren(fragment);
 }
 
-function closeFilesSheet() {
-  filesSheet.classList.remove("open");
-  filesCloseTimer = setTimeout(() => {
-    filesSheet.hidden = true;
-    filesCloseTimer = null;
+function openDetail(item: Download) {
+  detailId = item.id;
+  detailTitle.textContent = item.filename;
+  detailSub.textContent = hostOf(item.url);
+  renderDetailMeta(item);
+
+  // Dosya secimi yalniz torrent'te ve liste geldiyse.
+  const hasFiles = item.kind === "torrent" && Boolean(item.torrentFiles?.length);
+  detailFilesWrap.hidden = !hasFiles;
+  detailApply.hidden = !hasFiles;
+  if (hasFiles) {
+    detailSelection = item.torrentFiles!.map((f) => ({ ...f }));
+    renderFileList(detailFiles, detailSelection);
+  } else {
+    detailSelection = [];
+    detailFiles.replaceChildren();
+  }
+
+  detailPanel.hidden = false;
+  if (detailCloseTimer) {
+    clearTimeout(detailCloseTimer);
+    detailCloseTimer = null;
+  }
+  requestAnimationFrame(() => detailPanel.classList.add("open"));
+  $("#detail-close").focus();
+}
+
+function closeDetail() {
+  if (detailPanel.hidden) return;
+  detailPanel.classList.remove("open");
+  detailCloseTimer = setTimeout(() => {
+    detailPanel.hidden = true;
+    detailCloseTimer = null;
   }, 200);
-  overlay.hidden = true;
-  filesEditId = null;
+  detailId = null;
 }
 
-$("#files-close").addEventListener("click", closeFilesSheet);
-$("#files-cancel").addEventListener("click", closeFilesSheet);
+$("#detail-close").addEventListener("click", closeDetail);
 
-$("#files-apply").addEventListener("click", async () => {
-  const id = filesEditId;
+detailApply.addEventListener("click", async () => {
+  const id = detailId;
   if (!id) return;
-  const picked = filesEditSelection.filter((f) => f.included).map((f) => f.index);
+  const picked = detailSelection.filter((f) => f.included).map((f) => f.index);
   if (picked.length === 0) {
     toast("En az bir dosya seçmelisin", "error");
     return;
   }
-  const button = $<HTMLButtonElement>("#files-apply");
-  button.disabled = true;
+  detailApply.disabled = true;
   try {
     await api.setTorrentFiles(id, picked);
     toast(tt`${picked.length} dosya seçildi`, "success");
-    closeFilesSheet();
+    closeDetail();
   } catch (err) {
     toast(String(err), "error");
   } finally {
-    button.disabled = false;
+    detailApply.disabled = false;
   }
 });
 
@@ -1360,7 +1415,16 @@ list.addEventListener("click", async (event) => {
     return;
   }
   const button = target.closest<HTMLButtonElement>("button[data-action]");
-  if (!button) return;
+  if (!button) {
+    // Satirin kendisi (ya da adi) detay panelini acar. Buton/kutu/etiket
+    // tiklamalari yukarida ele alindi; buraya yalniz "bos" satir alani duser.
+    if (target.closest("button, input, label")) return;
+    const row = target.closest<HTMLElement>(".row");
+    const id = row?.dataset.id;
+    const item = id ? downloads.find((d) => d.id === id) : undefined;
+    if (item) openDetail(item);
+    return;
+  }
   const row = button.closest<HTMLElement>(".row");
   const id = row?.dataset.id;
   if (!id) return;
@@ -1395,7 +1459,7 @@ list.addEventListener("click", async (event) => {
         break;
       case "files": {
         const item = downloads.find((d) => d.id === id);
-        if (item) openFilesSheet(item);
+        if (item) openDetail(item);
         break;
       }
     }
@@ -2040,6 +2104,10 @@ window.addEventListener("keydown", (event) => {
     }
     if (!probeSheet.hidden) {
       closeProbe();
+      return;
+    }
+    if (!detailPanel.hidden) {
+      closeDetail();
       return;
     }
     if (!drawer.hidden) closeSettings();

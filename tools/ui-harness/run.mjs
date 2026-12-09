@@ -461,7 +461,7 @@ export async function check() {
     const fileHead2 = (await page.locator("#probe-files .files-head").textContent()).replace(/\s+/g, " ").trim();
     check(fileHead2.includes("2/3"), `kismi secim ozeti 2/3 ('${fileHead2}')`);
     check((await page.locator("#probe-files .file-row.on").count()) === 2, "secilmeyen satir isaretsiz");
-    await shot("02b-torrent-files.png");
+    await shot("02b-probe-torrent-files.png");
 
     await page.click("#probe-download");
     await page.waitForFunction(() => window.__hydraCalls.add.length > 1, null, { timeout: 10_000 });
@@ -802,27 +802,48 @@ export async function check() {
       (await retryRow.locator(".speed").getAttribute("class")).includes("is-retry"),
       "yeniden deneme satiri vurgulu",
     );
-    // --- 6b. Satirdan torrent dosya secimini degistirme --------------------
+    // --- 6b. Satirdan torrent dosya secimini degistirme (sag detay paneli) --
     const torrentRow = page.locator('#list .row[data-id="dl-torrent-4"]');
     const torrentMeta = (await torrentRow.locator(".seg-info").textContent()).trim();
     check(torrentMeta.includes("2/3"), `satir '2/3 dosya' gosteriyor ('${torrentMeta}')`);
     // Tohum orani: uploaded/downloaded = 1.00
     check(torrentMeta.includes("↑ 1.00"), `tohum orani gosterildi ('${torrentMeta}')`);
 
-    await torrentRow.locator('button[data-action="files"]').click();
-    await page.waitForSelector("#files-sheet:not([hidden])", { timeout: 10_000 });
-    check((await page.locator("#files-list .file-row").count()) === 3, "dosya secim sayfasi 3 satir cizdi");
-    check((await page.locator("#files-list input:checked").count()) === 2, "mevcut secim (2 dosya) isaretli");
+    // Satira tiklamak paneli acar; dosya secimi yalniz buradadir.
+    await torrentRow.locator(".name").click();
+    await page.waitForSelector("#detail-panel:not([hidden])", { timeout: 10_000 });
+    check((await page.locator("#detail-files .file-row").count()) === 3, "detay paneli 3 dosya satiri cizdi");
+    check((await page.locator("#detail-files input:checked").count()) === 2, "mevcut secim (2 dosya) isaretli");
+    // Gecis (translateX+opacity) bitmeden goruntu alinirsa panel yari saydam
+    // ve kaymis gorunur; ekran goruntusu yaniltir.
+    await page.waitForTimeout(300);
+    await shot("02b-torrent-files.png");
 
-    await page.locator("#files-list .file-row").nth(2).locator("input").check();
-    await page.click("#files-apply");
+    await page.locator("#detail-files .file-row").nth(2).locator("input").check();
+    await page.click("#detail-apply");
     await page.waitForFunction(() => (window.__hydraCalls.setTorrentFiles?.length ?? 0) > 0, null, {
       timeout: 10_000,
     });
     const setCall = await page.evaluate(() => window.__hydraCalls.setTorrentFiles[0]);
     check(setCall.id === "dl-torrent-4", `setTorrentFiles dogru kayda gitti (${setCall.id})`);
     check(JSON.stringify(setCall.files) === JSON.stringify([0, 1, 2]), `setTorrentFiles tum dosyalari gonderdi (${JSON.stringify(setCall.files)})`);
-    await page.waitForSelector("#files-sheet", { state: "hidden", timeout: 10_000 });
+    await page.waitForSelector("#detail-panel", { state: "hidden", timeout: 10_000 });
+    check((await page.locator("#files-sheet").count()) === 0, "#files-sheet kaldirildi");
+
+    // Esc paneli kapatir.
+    await torrentRow.locator(".name").click();
+    await page.waitForSelector("#detail-panel:not([hidden])", { timeout: 10_000 });
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#detail-panel", { state: "hidden", timeout: 10_000 });
+    ok("Esc detay panelini kapatti");
+
+    // Satir eylemi paneli acmamali (tiklanan sey buton).
+    await torrentRow.locator('button[data-action="pause"]').click();
+    await page.waitForTimeout(250);
+    check(
+      (await page.locator("#detail-panel").getAttribute("hidden")) !== null,
+      "satir eylemi (buton) detay panelini acmadi",
+    );
 
     // --- 6c. Gecmiste arama -------------------------------------------------
     await page.fill("#search-input", "ders");

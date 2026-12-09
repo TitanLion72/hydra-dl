@@ -403,24 +403,26 @@
       </footer>
     </aside>
 
-    <aside class="sheet" id="files-sheet" hidden aria-label="Torrent dosyaları">
-      <header class="sheet-head">
-        <div class="sheet-title">
-          <h2 id="files-title">Torrent dosyaları</h2>
-          <p id="files-sub"></p>
+    <aside class="detail-panel" id="detail-panel" hidden aria-label="İndirme ayrıntıları">
+      <header class="detail-head">
+        <div class="detail-title">
+          <h2 id="detail-title">Ayrıntılar</h2>
+          <p id="detail-sub"></p>
         </div>
-        <button class="ghost icon-only" id="files-close" title="Kapat">✕</button>
+        <button class="ghost icon-only" id="detail-close" title="Kapat" aria-label="Kapat">✕</button>
       </header>
-      <div class="sheet-body">
-        <p class="hint">
-          İndirmek istemediğin dosyaların işaretini kaldır. Seçim değişince indirme
-          yeniden planlanır; biten dosyalar diskte kalır.
-        </p>
-        <div class="probe-files" id="files-list"></div>
+      <div class="detail-body">
+        <dl class="detail-meta" id="detail-meta"></dl>
+        <section class="detail-files-wrap" id="detail-files-wrap" hidden>
+          <p class="hint">
+            İndirmek istemediğin dosyaların işaretini kaldır. Seçim değişince indirme
+            yeniden planlanır; biten dosyalar diskte kalır.
+          </p>
+          <div class="probe-files" id="detail-files"></div>
+        </section>
       </div>
-      <footer class="sheet-foot">
-        <button class="primary" id="files-apply">Uygula</button>
-        <button class="ghost" id="files-cancel">Vazgeç</button>
+      <footer class="detail-foot">
+        <button class="primary" id="detail-apply" hidden>Uygula</button>
       </footer>
     </aside>
 

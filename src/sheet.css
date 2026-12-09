@@ -7,7 +7,7 @@
   max-height: min(86vh, 820px);
   display: flex;
   flex-direction: column;
-  background: linear-gradient(180deg, #0f1827, #0a111d);
+  background: var(--panel-solid);
   border: 1px solid var(--line-strong);
   border-radius: 16px;
   box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
@@ -315,3 +315,118 @@
     transform: translateY(0);
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Sag detay paneli — satira tiklaninca acilir. Modal degil: arkadaki listeyle
+   ayni anda kullanilabilir, bu yuzden `inert`/odak tuzagi yok.
+   --------------------------------------------------------------------------- */
+
+.detail-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(380px, 92vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel-solid);
+  border-left: 1px solid var(--line-strong);
+  box-shadow: -18px 0 48px rgba(0, 0, 0, 0.45);
+  z-index: 21;
+  transform: translateX(100%);
+  opacity: 0;
+  transition:
+    transform var(--dur) var(--ease),
+    opacity var(--dur) var(--ease);
+}
+
+.detail-panel[hidden] {
+  display: none;
+}
+
+.detail-panel.open {
+  transform: translateX(0);
+  opacity: 1;
+}
+
+.detail-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 18px 18px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.detail-title {
+  min-width: 0;
+  flex: 1;
+}
+
+.detail-title h2 {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  line-height: 1.35;
+  /* Uzun dosya adlari paneli tasirmasin. */
+  overflow-wrap: anywhere;
+}
+
+.detail-title p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.detail-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 18px;
+}
+
+.detail-meta {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 14px;
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+.detail-meta dt {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.detail-meta dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.detail-files-wrap {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.detail-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 14px 18px;
+  border-top: 1px solid var(--line);
+}
+
+.detail-foot:has([hidden]) {
+  display: none;
+}
+
+/* Dar pencere: panel tam genislik kaplar (liste zaten arkada). */
+@media (max-width: 720px) {
+  .detail-panel {
+    width: 100%;
+    border-left: none;
+  }
+}
+
