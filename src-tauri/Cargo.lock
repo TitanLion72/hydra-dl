@@ -2141,6 +2141,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "librqbit",
+ "librqbit-bencode",
  "mime_guess",
  "notify-rust",
  "percent-encoding",

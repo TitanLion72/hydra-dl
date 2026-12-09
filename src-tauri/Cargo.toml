@@ -42,6 +42,8 @@ tokio-util = { version = "0.7", features = ["io"] }
 anyhow = "1"
 regex = "1"
 librqbit = { version = "9", default-features = false, features = ["default-tls"] }
+# .torrent adini yerel cozmek icin (librqbit'in kendi bencode crate'i; ag turu yok).
+librqbit-bencode = "9"
 qrcode = "0.14"
 base64 = "0.22"
 async-stream = "0.3"

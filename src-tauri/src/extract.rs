@@ -11,6 +11,7 @@
 use crate::engine::http;
 use crate::model::Kind;
 use crate::ytdlp::{self, YtdlpFormat};
+use librqbit_bencode::{dyn_from_bytes, BencodeValue, ByteBufOwned};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -877,6 +878,59 @@ pub fn torrent_name_hint(source: &str) -> Option<String> {
     crate::util::filename_from_url(source).or_else(|| Some("torrent".into()))
 }
 
+/// `.torrent` baytlarindaki `info.name` alanini yerel olarak cozer (ag turu yok).
+/// Bozuk/eksik bencode `None` doner; panik yok.
+#[allow(dead_code)] // Yeni indirme akisinda kullanilacak (bir sonraki dilim).
+pub fn torrent_name_from_bytes(bytes: &[u8]) -> Option<String> {
+    let root: BencodeValue<ByteBufOwned> = dyn_from_bytes(bytes).ok()?;
+    let BencodeValue::Dict(root_map) = root else {
+        return None;
+    };
+    let info = root_map
+        .iter()
+        .find(|(k, _)| k.as_ref() == b"info")
+        .map(|(_, v)| v)?;
+    let BencodeValue::Dict(info_map) = info else {
+        return None;
+    };
+    let name = info_map
+        .iter()
+        .find(|(k, _)| k.as_ref() == b"name")
+        .map(|(_, v)| v)?;
+    let BencodeValue::Bytes(raw) = name else {
+        return None;
+    };
+    let text = String::from_utf8_lossy(raw.as_ref());
+    Some(crate::util::safe_component(&text))
+}
+
+/// Kaynagin indirme klasoru adi: `.torrent` bayti verilmisse bencode'dan,
+/// magnet'te `dn=`'den, aksi halde URL ipucundan. Magnet'te `dn=` yoksa `None`
+/// (cagiran kayit id'sine duser). Ad her zaman tek yol bilesenidir.
+#[allow(dead_code)] // Yeni indirme akisinda kullanilacak (bir sonraki dilim).
+pub fn torrent_folder_name(source: &str, torrent_bytes: Option<&[u8]>) -> Option<String> {
+    if let Some(bytes) = torrent_bytes {
+        if let Some(name) = torrent_name_from_bytes(bytes) {
+            return Some(name);
+        }
+    }
+    if let Some(rest) = source.strip_prefix("magnet:") {
+        let query = rest.strip_prefix('?').unwrap_or(rest);
+        for pair in query.split('&') {
+            if let Some(name) = pair.strip_prefix("dn=") {
+                let decoded = percent_encoding::percent_decode_str(name)
+                    .decode_utf8_lossy()
+                    .to_string();
+                if !decoded.trim().is_empty() {
+                    return Some(crate::util::safe_component(&decoded));
+                }
+            }
+        }
+        return None;
+    }
+    torrent_name_hint(source)
+}
+
 /// Indirme turunu kaynaktan tahmin et.
 pub fn kind_for_source(source: &str, media: Option<bool>) -> Kind {
     if let Some(forced) = media {
@@ -908,6 +962,44 @@ mod tests {
     fn magnet_adi_cozulur() {
         let name = torrent_name_hint("magnet:?xt=urn:btih:abc&dn=Ubuntu%2024.04.iso&tr=udp://x");
         assert_eq!(name.as_deref(), Some("Ubuntu 24.04.iso"));
+    }
+
+    #[test]
+    fn torrent_adi_bencode_den_cozulur() {
+        // d 8:announce 17:"http://x/announce" 4:info d 4:name 5:"ornek" e e
+        let bytes = b"d8:announce17:http://x/announce4:infod4:name5:ornekee".to_vec();
+        assert_eq!(torrent_name_from_bytes(&bytes).as_deref(), Some("ornek"));
+        // Bozuk/eksik bencode panik degil, None.
+        assert_eq!(torrent_name_from_bytes(b"d4:info"), None);
+        assert_eq!(torrent_name_from_bytes(b""), None);
+        // name icinde yol ayirici varsa temizlenir.
+        let tricky = b"d4:infod4:name9:..\\..\\etcee".to_vec();
+        let got = torrent_name_from_bytes(&tricky).unwrap();
+        assert!(!got.contains('\\') && !got.starts_with('.'), "{got}");
+    }
+
+    #[test]
+    fn torrent_klasor_adi_bayt_ve_magnet_den_cozulur() {
+        let bytes = b"d4:infod4:name6:Klasoree".to_vec();
+        assert_eq!(
+            torrent_folder_name("https://example.com/a.torrent", Some(&bytes)).as_deref(),
+            Some("Klasor")
+        );
+        // Bayt bozuksa magnet/URL ipucuna duser.
+        assert_eq!(
+            torrent_folder_name("magnet:?xt=urn:btih:abc&dn=Magnet%20Adi", Some(b"bozuk"))
+                .as_deref(),
+            Some("Magnet Adi")
+        );
+        assert_eq!(
+            torrent_folder_name("magnet:?xt=urn:btih:abc", None),
+            None,
+            "dn= yoksa cagiran kayit id'sine duser"
+        );
+        assert_eq!(
+            torrent_folder_name("https://example.com/b.torrent", None).as_deref(),
+            Some("b.torrent")
+        );
     }
 
     #[test]
