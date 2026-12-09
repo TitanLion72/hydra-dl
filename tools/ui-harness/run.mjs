@@ -861,6 +861,32 @@ export async function check() {
       "satir eylemi (buton) detay panelini acmadi",
     );
 
+    // Detay paneli Ingilizce modda da cevrilir. Sessiz bozukluk: yeni metinler
+    // sozluge eklenmezse EN modda Turkce kalir (audit artik bunu da yakaliyor).
+    await page.evaluate(async () => {
+      const mod = await import("/src/i18n.ts");
+      mod.setLanguage("en");
+    });
+    await torrentRow.locator(".name").click();
+    await page.waitForSelector("#detail-panel:not([hidden])", { timeout: 10_000 });
+    const enLabels = await page.evaluate(() =>
+      [...document.querySelectorAll("#detail-meta dt")].map((dt) => dt.textContent?.trim() ?? ""),
+    );
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#detail-panel", { state: "hidden", timeout: 10_000 });
+    await page.evaluate(async () => {
+      const mod = await import("/src/i18n.ts");
+      mod.setLanguage("tr");
+    });
+    check(
+      enLabels.includes("Name") && enLabels.includes("Size"),
+      `EN modda panel etiketleri cevrildi (${enLabels.join(",")})`,
+    );
+    const leftoverTr = enLabels.filter((label) =>
+      ["Ad", "Kaynak", "Boyut", "Hız", "Kalan", "Konum"].includes(label),
+    );
+    check(leftoverTr.length === 0, `EN modda Turkce etiket kalmadi (${leftoverTr.join(",") || "yok"})`);
+
     // --- 6c. Gecmiste arama -------------------------------------------------
     await page.fill("#search-input", "ders");
     await page.waitForFunction(
@@ -1414,7 +1440,7 @@ export async function check() {
     });
     check(reduced, "prefers-reduced-motion kurali var");
 
-    // --- 6c. Klavye erisilebilirligi -------------------------------------
+    // --- 7a. Klavye erisilebilirligi -------------------------------------
     // Etkilesim ogeleri klavyeyle erisilebilir olmali (tabIndex >= 0) ve
     // hicbir kontrol tabindex=-1 ile klavyeden kacirilmamali.
     const kb = await page.evaluate(() => {

@@ -85,6 +85,14 @@ export const EN = {
   "Ad (A → Z)": "Name (A → Z)",
   "Boyut (büyük → küçük)": "Size (largest → smallest)",
   "Durum": "Status",
+  "Ad": "Name",
+  "Kaynak": "Source",
+  "Boyut": "Size",
+  "Hız": "Speed",
+  "Kalan": "Remaining",
+  "Konum": "Location",
+  "Seçenekler": "Options",
+  "Varsayılan indirme klasörü": "Default download folder",
   "Tamamlanan, iptal edilen ve hatalı kayıtları listeden temizle":
     "Remove completed, cancelled and failed records from the list",
 

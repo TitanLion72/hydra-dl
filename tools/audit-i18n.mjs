@@ -56,14 +56,35 @@ console.log(`Denetlenen: ${checked} · tekrar: ${duplicate.length} · eksik: ${m
 for (const key of duplicate) console.log(`  DUP   ${JSON.stringify(key)}`);
 for (const key of missing) console.log(`  EKSIK ${JSON.stringify(key)}`);
 
-// `tt`...`` şablonlarının sözlükte karşılığı var mı? Yoksa İngilizce modda o
-// metin Türkçe kalır — sessiz bozukluk. Bu yüzden ayrıca denetliyoruz.
-function templateKeysOf(file) {
-  // Yorumları ayıkla: yorum içindeki `tt` geçişi yanlış eşleşme üretiyor.
-  const source = fs
-    .readFileSync(file, "utf8")
+// `t("...")` ve `tt`...`` anahtarlarının sözlükte karşılığı var mı? Yoksa
+// İngilizce modda o metin Türkçe kalır — sessiz bozukluk. Kaynağı tarıyoruz
+// (donmuş envanter yeni metinleri göremez; bu yüzden asıl kapı burasıdır).
+function sourceFiles() {
+  const roots = ["src", "webapp"];
+  const out = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ts|js)$/.test(entry.name) && !entry.name.startsWith("i18n")) out.push(full);
+    }
+  };
+  for (const root of roots) {
+    if (!fs.existsSync(root)) continue;
+    // `src/main.ts` gibi tekil dosyalar da kök altında; walk yeterli.
+    walk(root);
+  }
+  return out;
+}
+
+/** Yorumları ayıkla: yorum içindeki `tt`/`t(` geçişi yanlış eşleşme üretir. */
+function stripComments(text) {
+  return text
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/^\s*\/\/.*$/gm, "");
+}
+
+function templateKeysOf(source) {
   const keys = new Set();
   for (const match of source.matchAll(/(^|[^A-Za-z0-9_$])tt`([^`]*)`/g)) {
     let key = "";
@@ -77,14 +98,47 @@ function templateKeysOf(file) {
   return [...keys];
 }
 
-const templateKeys = [...templateKeysOf("src/main.ts"), ...templateKeysOf("webapp/app.js")];
-const missingTemplates = templateKeys.filter(
-  (key) => !Object.prototype.hasOwnProperty.call(EN, key),
+/** `t("...")` çağrılarındaki düz metin anahtarları. */
+function plainKeysOf(source) {
+  const keys = new Set();
+  for (const match of source.matchAll(/(^|[^A-Za-z0-9_$])t\(\s*"((?:[^"\\]|\\.)*)"\s*[,)]/g)) {
+    try {
+      keys.add(JSON.parse(`"${match[2]}"`));
+    } catch {
+      // bozuk kaçış: atla
+    }
+  }
+  return [...keys];
+}
+
+const files = sourceFiles();
+const templateKeys = [];
+const plainKeys = [];
+for (const file of files) {
+  const source = stripComments(fs.readFileSync(file, "utf8"));
+  templateKeys.push(...templateKeysOf(source));
+  plainKeys.push(...plainKeysOf(source));
+}
+
+const isTranslatableKey = (key) => !/[<>]/.test(key) && key.trim().length >= 2;
+const missingTemplates = [...new Set(templateKeys)].filter(
+  (key) => isTranslatableKey(key) && !Object.prototype.hasOwnProperty.call(EN, key),
+);
+const missingPlain = [...new Set(plainKeys)].filter(
+  (key) => isTranslatableKey(key) && !Object.prototype.hasOwnProperty.call(EN, key),
 );
 
-console.log(`Şablon anahtarı: ${templateKeys.length} · eksik: ${missingTemplates.length}`);
+console.log(
+  `Kaynak metin: ${new Set(templateKeys).size} şablon + ${new Set(plainKeys).size} t() · eksik: ${missingTemplates.length + missingPlain.length}`,
+);
 for (const key of missingTemplates) console.log(`  EKSIK-TT ${JSON.stringify(key)}`);
+for (const key of missingPlain) console.log(`  EKSIK-T ${JSON.stringify(key)}`);
 
 process.exit(
-  duplicate.length === 0 && missing.length === 0 && missingTemplates.length === 0 ? 0 : 1,
+  duplicate.length === 0 &&
+    missing.length === 0 &&
+    missingTemplates.length === 0 &&
+    missingPlain.length === 0
+    ? 0
+    : 1,
 );
