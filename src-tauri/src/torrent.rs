@@ -203,9 +203,17 @@ impl TorrentEngine {
             .await
             .map_err(|e| format!("Torrent eklenemedi: {e}"))?;
         let (torrent_id, handle) = match response {
-            librqbit::AddTorrentResponse::Added(id, handle)
-            | librqbit::AddTorrentResponse::AlreadyManaged(id, handle) => {
-                (TorrentIdOrHash::Id(id), handle)
+            librqbit::AddTorrentResponse::Added(index, handle) => {
+                (TorrentIdOrHash::Id(index), handle)
+            }
+            librqbit::AddTorrentResponse::AlreadyManaged(index, handle) => {
+                // Ayni info-hash zaten motorda: bu kayit icin ayirdigimiz klasor
+                // (`<ad> (2)`) **kullanilmaz**, motor eski klasore yazmaya devam
+                // eder. Kaydin `dir`'i yalan soylemesin diye motorun gercek
+                // klasorune hizalaniyor.
+                let actual = handle.output_folder().to_path_buf();
+                state.update_item(&id, |item| item.dir = actual);
+                (TorrentIdOrHash::Id(index), handle)
             }
             librqbit::AddTorrentResponse::ListOnly(_) => {
                 return Err("Torrent yalnız listelendi".into())

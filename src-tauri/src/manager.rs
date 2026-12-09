@@ -1179,13 +1179,18 @@ async fn torrent_folder_name_for(source: &str) -> Option<String> {
 /// silinir ve ardindan **bos** alt klasor temizlenir. `remove_dir` asla
 /// ozyinelemeli degil: icinde bir sey varsa hata doner ve yutulur, kullanici
 /// verisi korunur.
-async fn delete_item_paths(item: &Download) {
+///
+/// `root` kullanicinin indirme kok klasorudur ve **asla** silinmez: bu
+/// surumden onceki torrent kayitlarinin `dir`'i kokun kendisiydi; koruma
+/// olmasaydi eski bir kaydi "dosyalariyla sil" bos bir indirme klasorunu
+/// tumden kaldirirdi.
+async fn delete_item_paths(item: &Download, root: &Path) {
     let path = item
         .file_path
         .clone()
         .unwrap_or_else(|| item.dir.join(&item.filename));
     let _ = tokio::fs::remove_file(path).await;
-    if item.kind == Kind::Torrent {
+    if item.kind == Kind::Torrent && item.dir != root {
         let _ = tokio::fs::remove_dir(&item.dir).await;
     }
 }
@@ -1558,7 +1563,7 @@ pub async fn remove(state: &Arc<AppState>, id: &str, delete_file: bool) -> Resul
     state.progress.lock().unwrap().remove(id);
     http::remove_dir(&state.parts_dir(id)).await;
     if delete_file {
-        delete_item_paths(&item).await;
+        delete_item_paths(&item, &state.settings().download_dir).await;
     }
     // Telefondan yüklenen `.torrent` kopyası: kayıt gidince dosya da gitsin.
     // Aksi hâlde `torrents/` klasörü her silinen torrent için bir dosya biriktirir.
@@ -2182,39 +2187,76 @@ mod tests {
     #[tokio::test]
     async fn torrent_silmede_bos_klasor_temizlenir_dolu_klasor_kalir() {
         let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("indirmeler");
+        std::fs::create_dir_all(&root).unwrap();
 
         // Bos torrent klasoru: silinir.
-        let empty = parent.path().join("bos-torrent");
+        let empty = root.join("bos-torrent");
         std::fs::create_dir_all(&empty).unwrap();
         let mut item = sample("t");
         item.kind = Kind::Torrent;
         item.dir = empty.clone();
         item.file_path = None;
-        delete_item_paths(&item).await;
+        delete_item_paths(&item, &root).await;
         assert!(!empty.exists(), "bos torrent klasoru silinmeli");
 
         // Dolu torrent klasoru: KALIR (asla ozyinelemeli silme).
-        let full = parent.path().join("dolu-torrent");
+        let full = root.join("dolu-torrent");
         std::fs::create_dir_all(&full).unwrap();
         std::fs::write(full.join("kullanici.bin"), b"veri").unwrap();
         let mut item2 = sample("t2");
         item2.kind = Kind::Torrent;
         item2.dir = full.clone();
         item2.file_path = None;
-        delete_item_paths(&item2).await;
+        delete_item_paths(&item2, &root).await;
         assert!(full.join("kullanici.bin").exists(), "veri korunmali");
         assert!(full.exists(), "dolu klasor silinmemeli");
 
         // Torrent olmayan kayit: klasor silinmez, yalniz dosya yolu denenir.
-        let http_dir = parent.path().join("http");
+        let http_dir = root.join("http");
         std::fs::create_dir_all(&http_dir).unwrap();
         let file = http_dir.join("f.bin");
         std::fs::write(&file, b"veri").unwrap();
         let mut item3 = sample("h");
         item3.dir = http_dir.clone();
         item3.file_path = Some(file.clone());
-        delete_item_paths(&item3).await;
+        delete_item_paths(&item3, &root).await;
         assert!(!file.exists(), "HTTP dosyasi silinmeli");
         assert!(http_dir.exists(), "HTTP klasoru silinmemeli");
+    }
+
+    /// Eski (duz) torrent kayitlarinin `dir`'i kokun kendisiydi. Boyle bir
+    /// kaydi "dosyalariyla sil" **kok klasoru kaldirmamali**.
+    #[tokio::test]
+    async fn eski_torrent_kaydi_indirme_kokunu_silmez() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("indirmeler");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut legacy = sample("eski");
+        legacy.kind = Kind::Torrent;
+        legacy.dir = root.clone(); // bu surumden once: duz yerlesim
+        legacy.file_path = None;
+        delete_item_paths(&legacy, &root).await;
+
+        assert!(root.exists(), "indirme kok klasoru asla silinmemeli");
+    }
+
+    /// Dolu bir kok klasorde eski kayit silinirse icerik de korunmali.
+    #[tokio::test]
+    async fn eski_torrent_kaydi_kok_icerigini_silmez() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("indirmeler");
+        std::fs::create_dir_all(&root).unwrap();
+        let other = root.join("baska-indirme.bin");
+        std::fs::write(&other, b"veri").unwrap();
+
+        let mut legacy = sample("eski2");
+        legacy.kind = Kind::Torrent;
+        legacy.dir = root.clone();
+        legacy.file_path = None;
+        delete_item_paths(&legacy, &root).await;
+
+        assert!(other.exists(), "kokteki diger dosyalar korunmali");
     }
 }
