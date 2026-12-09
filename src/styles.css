@@ -167,48 +167,45 @@ svg {
   position: relative;
   width: 46px;
   height: 46px;
-  border-radius: 14px;
-  background: var(--bg-soft);
-  border: 1px solid rgba(124, 156, 255, 0.28);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35) inset;
+  border-radius: var(--radius);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
 }
 
 .mark .dot {
   position: absolute;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
 }
 
+/* Ikonla ayni dil: iki indigo, ortada menekse. */
 .mark .c1 {
   background: var(--accent);
-  left: 9px;
-  top: 10px;
-  box-shadow: none;
+  left: 11px;
+  top: 12px;
 }
 
 .mark .c2 {
-  background: var(--ok);
-  right: 9px;
-  top: 10px;
-  box-shadow: none;
+  background: var(--accent);
+  right: 11px;
+  top: 12px;
 }
 
 .mark .c3 {
   background: var(--accent-2);
   left: 50%;
-  top: 6px;
+  top: 8px;
   transform: translateX(-50%);
-  box-shadow: none;
 }
 
 .mark-arrow {
   position: absolute;
-  inset: 12px 10px 8px;
-  width: 26px;
-  height: 26px;
-  color: #e2e8f0;
-  stroke-width: 2.2;
+  inset: 16px 12px 9px;
+  width: 22px;
+  height: 22px;
+  color: var(--accent);
+  stroke-width: 2.6;
 }
 
 .brand-text h1 {
