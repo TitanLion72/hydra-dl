@@ -486,6 +486,9 @@ export async function check() {
 
     // --- 4b. Toplu ice aktarma --------------------------------------------
     const beforeBulk = await page.evaluate(() => window.__hydraCalls.add.length);
+    // Toplu iceri aktarma Secenekler menusunde: once menuyu ac.
+    await page.click("#options-btn");
+    await page.waitForSelector("#options-pop:not([hidden])", { timeout: 5_000 });
     await page.click("#bulk-btn");
     await page.waitForSelector("#bulk-sheet:not([hidden])", { timeout: 10_000 });
     ok("toplu pencere acildi");
@@ -534,26 +537,36 @@ export async function check() {
     await page.waitForSelector("#bulk-sheet", { state: "hidden", timeout: 10_000 });
     ok("toplu ekleme sonrasi pencere kapandi");
     check(
-      (await page.evaluate(() => document.activeElement?.id)) === "bulk-btn",
-      "toplu pencereden sonra odak '#bulk-btn' dugmesine dondu",
+      (await page.evaluate(() => document.activeElement?.id)) === "options-btn",
+      "toplu pencereden sonra odak '#options-btn' dugmesine dondu (bulk artik menude)",
     );
 
-    // --- 4c. Ekleme cubugunda klasor secimi (Nereye) -----------------------
+    // --- 4c. Ekleme cubugunda klasor secimi (Secenekler menusu) ------------
     // Secilen klasor API'ye `dir` olarak gitmeli; iptal edilince onceki secim
-    // korunmali (bosaltilmamali).
+    // korunmali (bosaltilmamali). Tur/klasor artik menude: once onu ac.
     await page.evaluate(() => {
       globalThis.__hydraDialog = { open: "/tmp/ornek-klasor" };
     });
+    await page.click("#options-btn");
+    await page.waitForSelector("#options-pop:not([hidden])", { timeout: 5_000 });
+    const fallbackDir = await page.locator("#target-dir-label").inputValue();
+    check(fallbackDir.length > 0, `varsayilan klasor gorunuyor (${fallbackDir})`);
     await page.click("#target-dir-btn");
     await page.waitForFunction(
-      () => (document.querySelector("#target-dir-label")?.textContent ?? "") === "ornek-klasor",
+      () => (document.querySelector("#target-dir-label")?.value ?? "") === "/tmp/ornek-klasor",
       null,
       { timeout: 10_000 },
     );
     check(
-      (await page.locator("#target-dir-label").textContent()) === "ornek-klasor",
-      "secim etikete yansidi",
+      (await page.locator("#target-dir-label").inputValue()) === "/tmp/ornek-klasor",
+      "secim alana yansidi",
     );
+    check(
+      (await page.locator("#options-label").textContent()) === "ornek-klasor",
+      "secenekler dugmesi secilen klasorun adini gosteriyor",
+    );
+    await page.keyboard.press("Escape");
+    await page.click("body", { position: { x: 5, y: 300 } });
 
     const beforeFormAdd = await page.evaluate(() => window.__hydraCalls.add.length);
     await page.fill("#url-input", "https://ornek.test/a.zip");
@@ -570,12 +583,15 @@ export async function check() {
     await page.evaluate(() => {
       globalThis.__hydraDialog = { open: null };
     });
+    await page.click("#options-btn");
+    await page.waitForSelector("#options-pop:not([hidden])", { timeout: 5_000 });
     await page.click("#target-dir-btn");
     await page.waitForTimeout(200);
     check(
-      (await page.locator("#target-dir-label").textContent()) === "ornek-klasor",
+      (await page.locator("#target-dir-label").inputValue()) === "/tmp/ornek-klasor",
       "iptal edilince secim korunur",
     );
+    await page.click("body", { position: { x: 5, y: 300 } });
 
     // Inceleme paneli de ayni klasoru gostermeli ve gondermeli (alan artik yalan soylemiyor).
     await page.fill("#url-input", "https://ornek.test/b.zip");
@@ -596,7 +612,7 @@ export async function check() {
       { timeout: 10_000 },
     );
     check(
-      (await page.locator("#target-dir-label").textContent()) === "ikinci-klasor",
+      (await page.locator("#target-dir-label").inputValue()) === "/tmp/ikinci-klasor",
       "inceleme panelinden degistirince secim guncellendi",
     );
 

@@ -45,23 +45,41 @@
             <input id="url-input" type="text" placeholder="Bağlantıyı yapıştır — dosya ya da video sayfası" spellcheck="false" />
             <button type="button" class="ghost mini" id="paste-btn" title="Panodan yapıştır">Yapıştır</button>
           </div>
-          <select id="kind-select" title="İndirme türü">
-            <option value="auto">Otomatik</option>
-            <option value="file">Dosya</option>
-            <option value="media">Video / medya</option>
-            <option value="torrent">Torrent</option>
-          </select>
-          <button type="button" class="ghost mini" id="target-dir-btn" title="Bu indirmenin klasörü">
-            <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-            <span id="target-dir-label">Nereye</span>
-          </button>
+
+          <!-- Ikincil ayarlar burada: cubuk 7 kontrolle dolmasin. -->
+          <div class="add-options">
+            <button type="button" class="ghost" id="options-btn" title="İndirme türü ve klasör" aria-expanded="false" aria-controls="options-pop">
+              <svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+              <span id="options-label">Seçenekler</span>
+            </button>
+            <div class="options-pop" id="options-pop" hidden>
+              <label class="field">
+                <span>Tür</span>
+                <select id="kind-select">
+                  <option value="auto">Otomatik</option>
+                  <option value="file">Dosya</option>
+                  <option value="media">Video / medya</option>
+                  <option value="torrent">Torrent</option>
+                </select>
+              </label>
+              <div class="field">
+                <span>Klasör</span>
+                <div class="dir-row">
+                  <input id="target-dir-label" type="text" readonly title="Varsayılan indirme klasörü" />
+                  <button type="button" class="ghost mini" id="target-dir-btn" title="Bu indirmenin klasörünü seç">Değiştir</button>
+                  <button type="button" class="ghost mini" id="target-dir-reset" title="Varsayılana dön" hidden>Sıfırla</button>
+                </div>
+              </div>
+              <label class="field">
+                <span>Toplu</span>
+                <button type="button" class="ghost" id="bulk-btn">Birden çok bağlantı ekle…</button>
+              </label>
+            </div>
+          </div>
+
           <button type="button" class="ghost" id="probe-btn" title="Kalite/format seçeneklerini gör (Ctrl+Enter)">
             <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
             <span>İncele</span>
-          </button>
-          <button type="button" class="ghost" id="bulk-btn" title="Birden çok bağlantıyı tek seferde ekle (Ctrl+Shift+V)">
-            <svg viewBox="0 0 24 24"><path d="M8 6h11M8 12h11M8 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg>
-            <span>Toplu</span>
           </button>
           <button type="submit" class="primary" id="add-btn">
             <svg viewBox="0 0 24 24"><path d="M12 5v14m-7-7h14"/></svg>

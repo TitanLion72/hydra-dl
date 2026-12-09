@@ -60,7 +60,9 @@ const addForm = $<HTMLFormElement>("#add-form");
 const addBtn = $<HTMLButtonElement>("#add-btn");
 const addHint = $("#add-hint");
 const targetDirBtn = $<HTMLButtonElement>("#target-dir-btn");
-const targetDirLabel = $("#target-dir-label");
+const targetDirLabel = $<HTMLInputElement>("#target-dir-label");
+const optionsBtn = $<HTMLButtonElement>("#options-btn");
+const optionsPop = $<HTMLElement>("#options-pop");
 const throughput = $("#throughput");
 const filters = $("#filters");
 const searchInput = $<HTMLInputElement>("#search-input");
@@ -804,13 +806,20 @@ function toast(message: string, level: Notice["level"] = "info") {
   }, 4200);
 }
 
-/** Seçilen klasörün son parçasını düğmede gösterir; tam yol `title`da durur. */
+/** Seçilen klasörü gösterir; seçim yoksa varsayılan indirme klasörü yazılır. */
 function paintTargetDir() {
-  const name = sessionDir
-    ? sessionDir.split(/[\\/]/).filter(Boolean).pop() || sessionDir
-    : t("Nereye");
-  targetDirLabel.textContent = name;
-  targetDirBtn.title = sessionDir ?? t("Bu indirmenin klasörü");
+  const fallback = settings?.downloadDir ?? info?.downloadDir ?? "";
+  const shown = sessionDir ?? fallback;
+  // Alan artık gerçek bir değer gösterir (salt-okunur): yalan söylemez.
+  targetDirLabel.value = shown;
+  targetDirLabel.title = shown || t("Varsayılan indirme klasörü");
+  // Seçenekler düğmesi, varsayılandan farklı bir klasör seçiliyse bunu belli eder.
+  const custom = Boolean(sessionDir) && sessionDir !== fallback;
+  $("#options-label").textContent = custom
+    ? (sessionDir!.split(/[\\/]/).filter(Boolean).pop() || t("Seçenekler"))
+    : t("Seçenekler");
+  optionsBtn.classList.toggle("has-value", custom);
+  $("#target-dir-reset").hidden = !custom;
 }
 
 /**
@@ -837,7 +846,31 @@ async function pickTargetDir(): Promise<boolean> {
   return false;
 }
 
+/* ---- Seçenekler açılır menüsü (tür + klasör + toplu) ---- */
+
+function setOptionsOpen(open: boolean) {
+  optionsPop.hidden = !open;
+  optionsBtn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+optionsBtn.addEventListener("click", (event) => {
+  event.stopPropagation();
+  setOptionsOpen(optionsPop.hidden);
+});
+
+// Disari tiklamak menuyu kapatir; menunun kendisi kapatmaz.
+document.addEventListener("click", (event) => {
+  if (optionsPop.hidden) return;
+  const target = event.target as Node;
+  if (!optionsPop.contains(target) && !optionsBtn.contains(target)) setOptionsOpen(false);
+});
+
 targetDirBtn.addEventListener("click", () => void pickTargetDir());
+$("#target-dir-reset").addEventListener("click", () => {
+  sessionDir = null;
+  paintTargetDir();
+  if (probeState) probeDir.value = settings?.downloadDir ?? info?.downloadDir ?? "";
+});
 paintTargetDir();
 
 async function addFromForm() {
@@ -887,7 +920,9 @@ function openBulk(initial = "") {
     bulkCloseTimer = null;
   }
   requestAnimationFrame(() => bulkSheet.classList.add("open"));
-  openModal(bulkSheet, null);
+  // `#bulk-btn` artik Secenekler menusunun icinde; menu kapaninca o dugme
+  // gizlenir ve odak kaybolur. Odağı menüyü açan düğmeye bağla.
+  openModal(bulkSheet, optionsBtn);
 }
 
 function closeBulk() {
@@ -989,7 +1024,10 @@ async function addBulk() {
   );
 }
 
-$("#bulk-btn").addEventListener("click", () => openBulk());
+$("#bulk-btn").addEventListener("click", () => {
+  setOptionsOpen(false);
+  openBulk();
+});
 $("#bulk-close").addEventListener("click", closeBulk);
 $("#bulk-cancel").addEventListener("click", closeBulk);
 bulkAddBtn.addEventListener("click", () => void addBulk());
