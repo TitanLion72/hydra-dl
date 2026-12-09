@@ -1334,6 +1334,42 @@ export async function check() {
     check(theme.defined.includes("--danger"), "--danger tanimli (hata rengi tek ad)");
     check(/Inter|Segoe UI Variable|system-ui/.test(theme.fontFamily), `govde yazi tipi (${theme.fontFamily.slice(0, 34)})`);
 
+    // Kontrast yalniz `--bg`'ye karsi degil, metnin OTURDUGU yuzeye karsi
+    // olmali. Panel/satir zemini `--panel-solid`, ince metinler orada duruyor.
+    const onPanel = await page.evaluate(() => {
+      const luminance = (css) => {
+        const nums = css.match(/[\d.]+/g);
+        if (!nums || nums.length < 3) return null;
+        const [r, g, b] = nums.slice(0, 3).map((v) => {
+          const s = Number(v) / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const resolve = (name) => {
+        const probe = document.createElement("span");
+        probe.style.color = `var(${name})`;
+        document.body.appendChild(probe);
+        const color = getComputedStyle(probe).color;
+        probe.remove();
+        return color;
+      };
+      const surface = luminance(resolve("--panel-solid"));
+      const ratio = (name) => {
+        const fg = luminance(resolve(name));
+        if (surface == null || fg == null) return 0;
+        return Number(((Math.max(surface, fg) + 0.05) / (Math.min(surface, fg) + 0.05)).toFixed(2));
+      };
+      // Kucuk metin tokeni: ikincil bilgi (boyut, kalan sure, yer tutucu).
+      return { muted: ratio("--muted"), muted2: ratio("--muted-2"), text: ratio("--text") };
+    });
+    check(onPanel.text >= 4.5, `panel zemininde --text AA (${onPanel.text})`);
+    check(onPanel.muted >= 4.5, `panel zemininde --muted AA (${onPanel.muted})`);
+    // `--muted-2` ikincil metinde kullaniliyor (boyut, kalan sure, ipucu,
+    // yer tutucu): o da AA'yi gecmeli. Eskiden 3.83 idi ve test bunu
+    // kaciriyordu (yalniz --bg'ye karsi olcuyordu).
+    check(onPanel.muted2 >= 4.5, `panel zemininde --muted-2 AA (${onPanel.muted2})`);
+
     // Odak halkasi klavyeyle gorunur olmali.
     const ring = await page.evaluate(() => {
       const btn = document.querySelector("#add-btn");
