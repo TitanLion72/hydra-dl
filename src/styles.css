@@ -589,71 +589,64 @@ svg {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  /* Kart degil kuyruk: satirlar tek blok halinde, aralarinda bosluk yok.
+     Ayirici tek 1px alt cizgi (`.row`). `ROW_GAP` (virtual.ts) ile eslesir. */
+  gap: 0;
 }
 
 .row {
   display: grid;
-  grid-template-columns: 20px 42px minmax(0, 1fr) 138px;
-  gap: 14px;
+  grid-template-columns: 20px 28px minmax(0, 1fr) 132px;
+  gap: 12px;
   align-items: center;
-  padding: 13px 16px;
-  border-radius: var(--radius);
-  border: 1px solid var(--line);
-  background: linear-gradient(180deg, rgba(20, 31, 50, 0.66), rgba(13, 21, 34, 0.66));
-  backdrop-filter: blur(6px);
-  transition: border-color 0.16s ease, background 0.16s ease;
+  padding: 13px 10px 13px 6px;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  transition: background var(--dur) var(--ease);
 }
 
 .row:hover {
-  border-color: var(--line-strong);
-  background: linear-gradient(180deg, rgba(24, 36, 58, 0.8), rgba(15, 24, 38, 0.8));
+  background: rgba(148, 163, 184, 0.045);
+}
+
+/* Secili satir: sol kenarda ince vurgu, kart cercevesi yok. */
+.row.selected {
+  background: rgba(124, 156, 255, 0.06);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .row[data-status="completed"] {
-  opacity: 0.82;
+  opacity: 0.72;
 }
 
+/* Simge: turu **bicim** anlatir, rengi duruma kalir. Notr karo. */
 .type-icon {
-  width: 42px;
-  height: 42px;
-  border-radius: 11px;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
   display: grid;
   place-items: center;
-  background: rgba(124, 156, 255, 0.08);
-  border: 1px solid rgba(124, 156, 255, 0.16);
-  color: var(--accent);
+  background: transparent;
+  border: none;
+  color: var(--muted);
 }
 
 .type-icon svg {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
 }
 
 .type-icon[data-kind="video"],
-.type-icon[data-kind="media"] {
-  background: rgba(167, 139, 250, 0.1);
-  border-color: rgba(167, 139, 250, 0.22);
-  color: #a78bfa;
-}
-
-.type-icon[data-kind="audio"] {
-  background: rgba(74, 222, 128, 0.09);
-  border-color: rgba(74, 222, 128, 0.2);
-  color: var(--ok);
-}
-
+.type-icon[data-kind="media"],
+.type-icon[data-kind="audio"],
 .type-icon[data-kind="archive"],
-.type-icon[data-kind="disk"] {
-  background: rgba(251, 191, 36, 0.09);
-  border-color: rgba(251, 191, 36, 0.2);
-  color: var(--warn);
-}
-
+.type-icon[data-kind="disk"],
 .type-icon[data-kind="pdf"] {
-  background: rgba(248, 113, 113, 0.09);
-  border-color: rgba(248, 113, 113, 0.2);
-  color: var(--err);
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
 }
 
 .row-main {
@@ -667,8 +660,10 @@ svg {
 }
 
 .name {
-  font-weight: 550;
-  font-size: 13.6px;
+  /* Satirdaki tek yari-kalin oge: goz once buraya duser. */
+  font-weight: 600;
+  font-size: var(--fs-md);
+  line-height: 1.43;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -676,10 +671,11 @@ svg {
 
 .badge {
   flex: none;
-  font-size: 10.5px;
-  letter-spacing: 0.02em;
-  padding: 2px 7px;
-  border-radius: 6px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
   color: var(--muted);
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid transparent;
@@ -911,11 +907,21 @@ svg {
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
+  /* Sabit genislik: hiz ve yuzde her satirda ayni yerde dursun. */
+  min-width: 0;
+  text-align: right;
 }
 
 .speed {
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.38;
   color: var(--muted);
+  /* Uzun "Yeniden deneniyor 3/5 · 4 sn" metni satiri tasirmasin. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
   font-variant-numeric: tabular-nums;
   min-height: 16px;
 }

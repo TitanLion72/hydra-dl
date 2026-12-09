@@ -65,7 +65,8 @@ const ids = (n) => Array.from({ length: n }, (_, i) => `id-${i}`);
 
   const scrolled = visibleRange(layout, 1080, 500, 0);
   check("kaydırınca pencere kayar", scrolled.start === 10, String(scrolled.start));
-  check("pencere sınırlı", scrolled.end === 15, String(scrolled.end));
+  // 1080 + 500 = 1580; 15. satır 1500–1600 aralığında, kısmen görünür → dahil.
+  check("pencere sınırlı", scrolled.end === 16, String(scrolled.end));
 }
 
 {

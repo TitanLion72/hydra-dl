@@ -10,9 +10,9 @@
  */
 
 /** Bir kaydın bilinmeyen yüksekliği için tahmin (px). */
-export const DEFAULT_ROW_HEIGHT = 79;
-/** Satırlar arası boşluk (`styles.css` → `.list { gap }`). */
-export const ROW_GAP = 8;
+export const DEFAULT_ROW_HEIGHT = 68;
+/** Satırlar arası boşluk (`styles.css` → `.list { gap }`). Düz listede 0. */
+export const ROW_GAP = 0;
 /** Görünür alanın üstünde/altında hazır tutulan satır sayısı. */
 export const OVERSCAN = 6;
 /** Bu sayıya kadar tüm satırlar normal (flex) akışta çizilir. */
