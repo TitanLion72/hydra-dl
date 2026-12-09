@@ -1093,6 +1093,18 @@ svg {
   border-color: rgba(34, 211, 238, 0.45);
 }
 
+/* Inceleme paneli: klasor alani + "Değiştir" dugmesi yan yana. */
+.dir-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dir-row input {
+  flex: 1;
+  min-width: 0;
+}
+
 /* Zamanlanmis indirme: iki saat alani yan yana. */
 .schedule-row {
   display: flex;

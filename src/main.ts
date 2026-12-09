@@ -56,6 +56,8 @@ const kindSelect = $<HTMLSelectElement>("#kind-select");
 const addForm = $<HTMLFormElement>("#add-form");
 const addBtn = $<HTMLButtonElement>("#add-btn");
 const addHint = $("#add-hint");
+const targetDirBtn = $<HTMLButtonElement>("#target-dir-btn");
+const targetDirLabel = $("#target-dir-label");
 const throughput = $("#throughput");
 const filters = $("#filters");
 const searchInput = $<HTMLInputElement>("#search-input");
@@ -76,6 +78,8 @@ let sort: Sort = readSort();
 let settings: Settings | null = null;
 let info: AppInfo | null = null;
 let adding = false;
+/** Ekleme çubuğunda seçilen hedef klasör; boşsa ayarlardaki indirme klasörü. */
+let sessionDir: string | null = null;
 
 /** Seçili kayıtlar (toplu işlem için). Kayıt silinirse buradan da düşer. */
 const selection = new Set<string>();
@@ -734,6 +738,42 @@ function toast(message: string, level: Notice["level"] = "info") {
   }, 4200);
 }
 
+/** Seçilen klasörün son parçasını düğmede gösterir; tam yol `title`da durur. */
+function paintTargetDir() {
+  const name = sessionDir
+    ? sessionDir.split(/[\\/]/).filter(Boolean).pop() || sessionDir
+    : t("Nereye");
+  targetDirLabel.textContent = name;
+  targetDirBtn.title = sessionDir ?? t("Bu indirmenin klasörü");
+}
+
+/**
+ * Klasör seçtirir; iptal edilirse (`open()` null) mevcut seçim **korunur**.
+ * Seçim yapıldıysa `true` döner.
+ */
+async function pickTargetDir(): Promise<boolean> {
+  try {
+    const picked = await open({
+      directory: true,
+      multiple: false,
+      title: t("İndirme klasörü seç"),
+    });
+    if (typeof picked === "string" && picked.trim()) {
+      sessionDir = picked;
+      paintTargetDir();
+      // İnceleme paneli açıksa alanı anında tazele (alan yalan söylemesin).
+      if (probeState) probeDir.value = sessionDir;
+      return true;
+    }
+  } catch {
+    toast("Klasör seçilemedi", "error");
+  }
+  return false;
+}
+
+targetDirBtn.addEventListener("click", () => void pickTargetDir());
+paintTargetDir();
+
 async function addFromForm() {
   const url = urlInput.value.trim();
   if (!url || adding) return;
@@ -745,7 +785,7 @@ async function addFromForm() {
     const media = kind === "file" ? false : kind === "media" ? true : undefined;
     // Kisa yoldan ekleme: kullanici format secmezse en iyi kaliteyle iner.
     // Panel istenirse "Seçenekler" düğmesi probe akışını açar.
-    await api.add({ url, ...(media === undefined ? {} : { media }) });
+    await api.add({ url, ...(media === undefined ? {} : { media }), dir: sessionDir ?? undefined });
     urlInput.value = "";
     toast("Kuyruğa eklendi", "success");
   } catch (err) {
@@ -851,7 +891,7 @@ async function addBulk() {
       const url = result.links[index];
       bulkAddBtn.textContent = tt`Ekleniyor ${index + 1}/${total}…`;
       try {
-        await api.add({ url, ...(media === undefined ? {} : { media }) });
+        await api.add({ url, ...(media === undefined ? {} : { media }), dir: sessionDir ?? undefined });
       } catch {
         failed.push(url);
       }
@@ -1004,7 +1044,7 @@ function openProbe(result: ProbeResult) {
   probeTitle.textContent = result.title || t("İndirme seçenekleri");
   probeSub.textContent = hostOf(result.finalUrl || result.url);
   probeFilename.value = result.filename ?? "";
-  probeDir.value = settings?.downloadDir ?? info?.downloadDir ?? "";
+  probeDir.value = sessionDir ?? settings?.downloadDir ?? info?.downloadDir ?? "";
 
   const bits: string[] = [];
   if (result.size) bits.push(formatBytes(result.size));
@@ -1118,6 +1158,7 @@ probeFormats.addEventListener("change", (event) => {
 
 $("#probe-close").addEventListener("click", closeProbe);
 $("#probe-cancel").addEventListener("click", closeProbe);
+$("#probe-dir-change").addEventListener("click", () => void pickTargetDir());
 
 $("#probe-download").addEventListener("click", async () => {
   if (!probeState) return;
@@ -1143,6 +1184,7 @@ $("#probe-download").addEventListener("click", async () => {
             ? format
             : undefined,
       files,
+      dir: sessionDir ?? undefined,
     });
     toast(files ? tt`${files.length} dosya indirilecek` : t("Kuyruğa eklendi"), "success");
     closeProbe();
@@ -1630,6 +1672,8 @@ function applyLanguage(language: string) {
   const active = setLanguage(language);
   document.documentElement.lang = active;
   localizeDom(document);
+  // Klasör düğmesinin etiketi seçime/dile göre yeniden yazılır.
+  paintTargetDir();
   // Çeviri sonrası dinamik metinleri tazele (rozetler, sayaçlar).
   render();
   refreshYtdlpStatusText();

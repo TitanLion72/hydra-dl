@@ -437,6 +437,83 @@ export async function check() {
     );
     await page.waitForSelector("#bulk-sheet", { state: "hidden", timeout: 10_000 });
     ok("toplu ekleme sonrasi pencere kapandi");
+
+    // --- 4c. Ekleme cubugunda klasor secimi (Nereye) -----------------------
+    // Secilen klasor API'ye `dir` olarak gitmeli; iptal edilince onceki secim
+    // korunmali (bosaltilmamali).
+    await page.evaluate(() => {
+      globalThis.__hydraDialog = { open: "/tmp/ornek-klasor" };
+    });
+    await page.click("#target-dir-btn");
+    await page.waitForFunction(
+      () => (document.querySelector("#target-dir-label")?.textContent ?? "") === "ornek-klasor",
+      null,
+      { timeout: 10_000 },
+    );
+    check(
+      (await page.locator("#target-dir-label").textContent()) === "ornek-klasor",
+      "secim etikete yansidi",
+    );
+
+    const beforeFormAdd = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.fill("#url-input", "https://ornek.test/a.zip");
+    await page.click("#add-btn");
+    await page.waitForFunction(
+      (before) => window.__hydraCalls.add.length > before,
+      beforeFormAdd,
+      { timeout: 10_000 },
+    );
+    const sent = await page.evaluate(() => window.__hydraCalls.add.at(-1));
+    check(sent.dir === "/tmp/ornek-klasor", `klasor API'ye gitti (${sent.dir})`);
+
+    // Iptal: deger korunur.
+    await page.evaluate(() => {
+      globalThis.__hydraDialog = { open: null };
+    });
+    await page.click("#target-dir-btn");
+    await page.waitForTimeout(200);
+    check(
+      (await page.locator("#target-dir-label").textContent()) === "ornek-klasor",
+      "iptal edilince secim korunur",
+    );
+
+    // Inceleme paneli de ayni klasoru gostermeli ve gondermeli (alan artik yalan soylemiyor).
+    await page.fill("#url-input", "https://ornek.test/b.zip");
+    await page.click("#probe-btn");
+    await page.waitForSelector("#probe-sheet:not([hidden])", { timeout: 20_000 });
+    check(
+      (await page.locator("#probe-dir").inputValue()) === "/tmp/ornek-klasor",
+      "inceleme paneli secilen klasoru gosteriyor",
+    );
+
+    await page.evaluate(() => {
+      globalThis.__hydraDialog = { open: "/tmp/ikinci-klasor" };
+    });
+    await page.click("#probe-dir-change");
+    await page.waitForFunction(
+      () => (document.querySelector("#probe-dir")?.value ?? "") === "/tmp/ikinci-klasor",
+      null,
+      { timeout: 10_000 },
+    );
+    check(
+      (await page.locator("#target-dir-label").textContent()) === "ikinci-klasor",
+      "inceleme panelinden degistirince secim guncellendi",
+    );
+
+    const beforeProbeAdd = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.click("#probe-download");
+    await page.waitForFunction(
+      (before) => window.__hydraCalls.add.length > before,
+      beforeProbeAdd,
+      { timeout: 10_000 },
+    );
+    const probeSent = await page.evaluate(() => window.__hydraCalls.add.at(-1));
+    check(
+      probeSent.dir === "/tmp/ikinci-klasor",
+      `inceleme paneli klasoru API'ye gonderdi (${probeSent.dir})`,
+    );
+    await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
+
     // --- 5. Ayarlar --------------------------------------------------------
     await page.click("#settings-btn");
     await page.waitForSelector("#settings-drawer:not([hidden])", { timeout: 20_000 });
