@@ -113,30 +113,40 @@ pub fn safe_component(raw: &str) -> String {
     name
 }
 
-/// Alt klasor adi: `safe_component(name)`; bu ad zaten varsa
-/// `"<ad> (2)"`, `"<ad> (3)"` … ilk bos olani doner.
-pub fn unique_folder(parent: &Path, name: &str) -> PathBuf {
+/// Alt klasoru **olusturarak** talep eder.
+///
+/// `unique_folder` yalnizca "var mi" diye bakar; klasoru sonradan motor
+/// olusturdugu icin iki kayit ayni anda ayni adi alabilir ve iki torrent tek
+/// klasoru paylasir (birini silmek digerinin dosyalarini goturur). Burada
+/// secim ile olusturma tek adim: `create_dir` yarisi kaybedene
+/// `AlreadyExists` doner, o da sonraki numarayi dener.
+pub fn create_unique_folder(parent: &Path, name: &str) -> std::io::Result<PathBuf> {
     let base = safe_component(name);
-    let first = parent.join(&base);
-    if !first.exists() {
-        return first;
-    }
-    for n in 2..=999u32 {
-        let candidate = parent.join(format!("{base} ({n})"));
-        if !candidate.exists() {
-            return candidate;
+    for n in 1..=999u32 {
+        let candidate = if n == 1 {
+            parent.join(&base)
+        } else {
+            parent.join(format!("{base} ({n})"))
+        };
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            // Ust klasor yoksa once onu olustur, sonra tekrar dene.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir_all(parent)?;
+                match std::fs::create_dir(&candidate) {
+                    Ok(()) => return Ok(candidate),
+                    Err(inner) if inner.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(inner) => return Err(inner),
+                }
+            }
+            Err(err) => return Err(err),
         }
     }
-    // 999 numara da doluysa zaman damgasi + artan sayacla ilk bos yolu bul.
-    let stamp = chrono::Utc::now().timestamp_millis();
-    let mut n = 0u64;
-    loop {
-        let candidate = parent.join(format!("{base} ({stamp}-{n})"));
-        if !candidate.exists() {
-            return candidate;
-        }
-        n += 1;
-    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "uygun klasor adi bulunamadi",
+    ))
 }
 
 /// Content-Disposition'dan dosya adi cikarir. RFC 5987 (`filename*=UTF-8''..`)
@@ -324,16 +334,25 @@ mod tests {
     #[test]
     fn unique_folder_cakismayi_numaralar() {
         let dir = tempfile::tempdir().unwrap();
-        let first = unique_folder(dir.path(), "Dizi");
+        // Olusturma ile secim tek adim: her cagri klasoru de yaratir.
+        let first = create_unique_folder(dir.path(), "Dizi").unwrap();
         assert_eq!(first, dir.path().join("Dizi"));
-        std::fs::create_dir_all(&first).unwrap();
-        let second = unique_folder(dir.path(), "Dizi");
+        let second = create_unique_folder(dir.path(), "Dizi").unwrap();
         assert_eq!(second, dir.path().join("Dizi (2)"));
-        std::fs::create_dir_all(&second).unwrap();
         assert_eq!(
-            unique_folder(dir.path(), "Dizi"),
+            create_unique_folder(dir.path(), "Dizi").unwrap(),
             dir.path().join("Dizi (3)")
         );
+        assert!(first.is_dir() && second.is_dir());
+    }
+
+    #[test]
+    fn unique_folder_ust_klasoru_kurar() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("yok").join("boyle");
+        let made = create_unique_folder(&nested, "Dizi").unwrap();
+        assert_eq!(made, nested.join("Dizi"));
+        assert!(made.is_dir());
     }
 
     #[test]

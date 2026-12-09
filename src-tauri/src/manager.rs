@@ -1121,18 +1121,23 @@ pub async fn add(
     Ok(item)
 }
 
-/// Kayit aninda torrent'in alt klasorunu belirler (saf, test edilebilir).
+/// Kayit aninda alt klasoru **olusturarak** ayirir (yaris yok).
 ///
-/// `parent` kullanicinin sectigi kok klasordur. Ad varsa `util::unique_folder`
-/// (cakismada `<ad> (2)` ...), yoksa kayit `id`'si kullanilir.
-///
-/// Sonuc `Download.dir` olarak **kalici** yazilir ve resume'da bir daha
+/// Klasor yolu `Download.dir` olarak **kalici** yazilir ve resume'da bir daha
 /// hesaplanmaz: yukseltmeden sonra yarim torrent baska (bos) klasore bakarsa
 /// hash kontrolu bir sey bulamaz ve bastan indirirdi.
-pub fn torrent_record_dir(parent: &Path, name: Option<&str>, id: &str) -> PathBuf {
+///
+/// Yol hesaplamakla kalinmaz, klasor burada olusturulur: ayni adli iki torrent
+/// arka arkaya eklendiginde ikisi de ayni (henuz var olmayan) yolu secip tek
+/// klasoru paylasabilirdi. Olusturma ile secim tek adimda yapilir.
+pub fn claim_torrent_dir(parent: &Path, name: Option<&str>, id: &str) -> std::io::Result<PathBuf> {
     match name {
-        Some(name) => util::unique_folder(parent, name),
-        None => parent.join(id),
+        Some(name) => util::create_unique_folder(parent, name),
+        None => {
+            let dir = parent.join(id);
+            std::fs::create_dir_all(&dir)?;
+            Ok(dir)
+        }
     }
 }
 
@@ -1217,7 +1222,10 @@ async fn add_torrent(
     // `id` tek uretilir: klasor adi ile `Download.id` ayrismasin.
     let id = uuid::Uuid::new_v4().to_string();
     let folder = torrent_folder_name_for(source).await;
-    let dir = torrent_record_dir(&root, folder.as_deref(), &id);
+    // Klasoru burada, kayit aninda **olusturarak** ayir: ayni adli iki torrent
+    // arka arkaya eklenirse biri `(2)` alsin, tek klasoru paylasmasin.
+    let dir = claim_torrent_dir(&root, folder.as_deref(), &id)
+        .map_err(|e| format!("Klasor olusturulamadi: {e}"))?;
 
     let filename = options
         .filename
@@ -2109,13 +2117,13 @@ mod tests {
     fn torrent_kaydi_alt_klasor_alir() {
         let parent = tempfile::tempdir().unwrap();
         let id = "abc";
-        let dir = torrent_record_dir(parent.path(), Some("Ubuntu 24.04"), id);
+        let dir = claim_torrent_dir(parent.path(), Some("Ubuntu 24.04"), id).unwrap();
         assert_eq!(dir, parent.path().join("Ubuntu 24.04"));
         // Ad yoksa id kullanilir.
-        let dir2 = torrent_record_dir(parent.path(), None, id);
+        let dir2 = claim_torrent_dir(parent.path(), None, id).unwrap();
         assert_eq!(dir2, parent.path().join("abc"));
         // Tehlikeli ad temizlenir.
-        let dir3 = torrent_record_dir(parent.path(), Some("..\\..\\etc"), id);
+        let dir3 = claim_torrent_dir(parent.path(), Some("..\\..\\etc"), id).unwrap();
         assert!(dir3.starts_with(parent.path()), "{dir3:?}");
         assert_eq!(dir3.parent().unwrap(), parent.path(), "alt klasor olmali");
     }
@@ -2258,5 +2266,30 @@ mod tests {
         delete_item_paths(&legacy, &root).await;
 
         assert!(other.exists(), "kokteki diger dosyalar korunmali");
+    }
+
+    /// Ayni adli iki torrent arka arkaya eklenince **farkli** klasor alir.
+    ///
+    /// Klasor kayit aninda olusturulmazsa `unique_folder` ikisine de ayni
+    /// yolu verir; iki torrent tek klasoru paylasir ve birini silmek
+    /// digerinin dosyalarini goturur.
+    #[tokio::test]
+    async fn ayni_adli_iki_torrent_ayri_klasor_alir() {
+        let parent = tempfile::tempdir().unwrap();
+        let a = claim_torrent_dir(parent.path(), Some("Dizi"), "id-a").unwrap();
+        let b = claim_torrent_dir(parent.path(), Some("Dizi"), "id-b").unwrap();
+        assert_ne!(a, b, "iki torrent ayni klasoru almamali");
+        assert_eq!(a, parent.path().join("Dizi"));
+        assert_eq!(b, parent.path().join("Dizi (2)"));
+        assert!(a.is_dir() && b.is_dir(), "klasorler gercekten olusmali");
+    }
+
+    /// Ad yoksa id klasoru; ayni id iki kez istenirse hata degil, mevcut klasor.
+    #[tokio::test]
+    async fn adsiz_torrent_id_klasoru_alir() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = claim_torrent_dir(parent.path(), None, "abc-123").unwrap();
+        assert_eq!(dir, parent.path().join("abc-123"));
+        assert!(dir.is_dir());
     }
 }
