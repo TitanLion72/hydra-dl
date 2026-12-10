@@ -111,13 +111,31 @@ function plainKeysOf(source) {
   return [...keys];
 }
 
+/**
+ * `title: "..."` alanları: `t(a.title)` ile çevriliyor, ama anahtar gömülü.
+ * Değişkenden geçtiği için `plainKeysOf` göremez — ayrı tarıyoruz.
+ */
+function titleKeysOf(source) {
+  const keys = new Set();
+  for (const match of source.matchAll(/title:\s*"((?:[^"\\]|\\.)*)"/g)) {
+    try {
+      keys.add(JSON.parse(`"${match[1]}"`));
+    } catch {
+      // bozuk kaçış: atla
+    }
+  }
+  return [...keys];
+}
+
 const files = sourceFiles();
 const templateKeys = [];
 const plainKeys = [];
+const titleKeys = [];
 for (const file of files) {
   const source = stripComments(fs.readFileSync(file, "utf8"));
   templateKeys.push(...templateKeysOf(source));
   plainKeys.push(...plainKeysOf(source));
+  titleKeys.push(...titleKeysOf(source));
 }
 
 const isTranslatableKey = (key) => !/[<>]/.test(key) && key.trim().length >= 2;
@@ -127,18 +145,23 @@ const missingTemplates = [...new Set(templateKeys)].filter(
 const missingPlain = [...new Set(plainKeys)].filter(
   (key) => isTranslatableKey(key) && !Object.prototype.hasOwnProperty.call(EN, key),
 );
+const missingTitles = [...new Set(titleKeys)].filter(
+  (key) => isTranslatableKey(key) && !Object.prototype.hasOwnProperty.call(EN, key),
+);
 
 console.log(
-  `Kaynak metin: ${new Set(templateKeys).size} şablon + ${new Set(plainKeys).size} t() · eksik: ${missingTemplates.length + missingPlain.length}`,
+  `Kaynak metin: ${new Set(templateKeys).size} şablon + ${new Set(plainKeys).size} t() + ${new Set(titleKeys).size} title · eksik: ${missingTemplates.length + missingPlain.length + missingTitles.length}`,
 );
 for (const key of missingTemplates) console.log(`  EKSIK-TT ${JSON.stringify(key)}`);
 for (const key of missingPlain) console.log(`  EKSIK-T ${JSON.stringify(key)}`);
+for (const key of missingTitles) console.log(`  EKSIK-TITLE ${JSON.stringify(key)}`);
 
 process.exit(
   duplicate.length === 0 &&
     missing.length === 0 &&
     missingTemplates.length === 0 &&
-    missingPlain.length === 0
+    missingPlain.length === 0 &&
+    missingTitles.length === 0
     ? 0
     : 1,
 );

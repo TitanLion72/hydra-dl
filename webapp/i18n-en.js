@@ -30,6 +30,7 @@ export const EN = {
   "Üret": "Generate",
   "Duraklat": "Pause",
   "Devam ettir": "Resume",
+  "Devam et": "Resume",
   "İptal et": "Cancel",
   "Listeden çıkar": "Remove from list",
   "Seçimi temizle": "Clear selection",
