@@ -39,6 +39,7 @@ import { hostOf, STATUS_TEXT } from "./ui/rows";
 import { closeModal, openModal } from "./ui/modal";
 import { toast } from "./ui/toast";
 import { renderList, resetRows, scheduleScrollRender, syncRowChecks } from "./ui/list";
+import { renderSelectionBar, runBulk } from "./ui/selection";
 
 type Filter = "all" | "active" | "queued" | "done" | "failed";
 type Sort = "new" | "old" | "name" | "size" | "status";
@@ -165,97 +166,6 @@ function sortDownloads(items: Download[]): Download[] {
 // ---------------------------------------------------------------------------
 
 const selectbar = $<HTMLElement>("#selectbar");
-const selectCount = $("#select-count");
-
-/** Seçim barını ve düğmelerin uygunluğunu tazeler. */
-function renderSelectionBar() {
-  // Silinen kayıtlar seçimde kalmasın.
-  for (const id of [...selection]) {
-    if (!downloads.some((item) => item.id === id)) selection.delete(id);
-  }
-  const count = selection.size;
-  selectbar.hidden = count === 0;
-  if (count === 0) return;
-
-  selectCount.textContent = tt`${count} kayıt seçili`;
-  const picked = downloads.filter((item) => selection.has(item.id));
-  const canPause = picked.some((d) => d.status === "downloading" || d.status === "queued");
-  const canResume = picked.some(
-    (d) => d.status === "paused" || d.status === "failed" || d.status === "cancelled",
-  );
-  const canCancel = picked.some(
-    (d) => d.status === "downloading" || d.status === "queued" || d.status === "paused",
-  );
-  for (const button of selectbar.querySelectorAll<HTMLButtonElement>("button[data-bulk]")) {
-    const action = button.dataset.bulk;
-    // Her turda sıfırla: `runBulk` çalışırken hepsini kilitliyor, aksi hâlde
-    // "Seçimi temizle" kilitli kalırdı.
-    button.disabled = false;
-    if (action === "pause") button.disabled = !canPause;
-    if (action === "resume") button.disabled = !canResume;
-    if (action === "cancel") button.disabled = !canCancel;
-  }
-}
-
-/** Seçili kayıtları etkiler; uygun olmayanları sayar. */
-async function runBulk(action: "pause" | "resume" | "cancel" | "remove") {
-  const picked = downloads.filter((item) => selection.has(item.id));
-  if (picked.length === 0) return;
-
-  const eligible = picked.filter((item) => {
-    switch (action) {
-      case "pause":
-        return item.status === "downloading" || item.status === "queued";
-      case "resume":
-        return item.status === "paused" || item.status === "failed" || item.status === "cancelled";
-      case "cancel":
-        return item.status === "downloading" || item.status === "queued" || item.status === "paused";
-      case "remove":
-        return true;
-    }
-  });
-
-  if (eligible.length === 0) {
-    toast("Seçilenler bu işlem için uygun değil", "info");
-    return;
-  }
-
-  for (const button of selectbar.querySelectorAll<HTMLButtonElement>("button[data-bulk]")) {
-    button.disabled = true;
-  }
-
-  let failed = 0;
-  // Sırayla: kuyruk yöneticisi zaten kendi eşzamanlılığını yönetiyor; biz
-  // yalnız komutları gönderiyoruz (200 kayıtta 200 paralel çağrı yapmayalım).
-  for (const item of eligible) {
-    try {
-      if (action === "pause") await api.pause(item.id);
-      else if (action === "resume") await api.resume(item.id);
-      else if (action === "cancel") await api.cancel(item.id);
-      else await api.remove(item.id, false);
-    } catch {
-      failed += 1;
-    }
-  }
-
-  const done = eligible.length - failed;
-  const labels: Record<typeof action, string> = {
-    pause: "duraklatıldı",
-    resume: "devam ettirildi",
-    cancel: "iptal edildi",
-    remove: "listeden çıkarıldı",
-  };
-  const skipped = picked.length - eligible.length;
-  const bits = [`${done} kayıt ${labels[action]}`];
-  if (skipped > 0) bits.push(`${skipped} atlandı`);
-  if (failed > 0) bits.push(`${failed} başarısız`);
-  toast(bits.join(" · "), failed > 0 ? "error" : done > 0 ? "success" : "info");
-
-  if (action === "remove") {
-    for (const item of eligible) selection.delete(item.id);
-  }
-  renderSelectionBar();
-}
 
 function render() {
   const visible = sortDownloads(downloads.filter(matches));
@@ -962,7 +872,7 @@ list.addEventListener("click", async (event) => {
     if (id) {
       if (pick.checked) selection.add(id);
       else selection.delete(id);
-      renderSelectionBar();
+      renderSelectionBar(() => downloads, selection);
     }
     return;
   }
@@ -1030,11 +940,11 @@ selectbar.addEventListener("click", (event) => {
   if (action === "clear") {
     selection.clear();
     syncRowChecks(selection);
-    renderSelectionBar();
+    renderSelectionBar(() => downloads, selection);
     return;
   }
   if (action === "pause" || action === "resume" || action === "cancel" || action === "remove") {
-    void runBulk(action);
+    void runBulk(action, () => downloads, selection);
   }
 });
 
@@ -1696,7 +1606,7 @@ window.addEventListener("keydown", (event) => {
     event.preventDefault();
     for (const item of sortDownloads(downloads.filter(matches))) selection.add(item.id);
     syncRowChecks(selection);
-    renderSelectionBar();
+    renderSelectionBar(() => downloads, selection);
   }  // Toplu içe aktarma: Ctrl+Shift+V (panoda liste varsa pencere hazır gelir).
   if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "v") {
     event.preventDefault();
