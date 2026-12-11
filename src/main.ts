@@ -22,15 +22,13 @@ import {
   type UpdaterHooks,
 } from "./updater";
 import { $ } from "./ui/dom";
-import {
-  formatBytes,
-} from "./ui/format";
 import { toast } from "./ui/toast";
-import { renderList, resetRows, scheduleScrollRender, syncRowChecks } from "./ui/list";
+import { resetRows, scheduleScrollRender, syncRowChecks } from "./ui/list";
 import { renderSelectionBar, runBulk } from "./ui/selection";
 import { closeDetail, detailIsOpen, openDetail } from "./ui/detail";
 import { closeProbe, initInspect, openProbe, probeIsOpen, syncProbeDir } from "./ui/inspect";
 import { bulkIsOpen, closeBulk, initBulk, openBulk } from "./ui/bulk";
+import { clearQuery, initToolbar, render, visibleDownloads } from "./ui/toolbar";
 import {
   closeSettings,
   initSettings,
@@ -39,14 +37,9 @@ import {
   renderInstallProgress,
 } from "./ui/settings";
 
-type Filter = "all" | "active" | "queued" | "done" | "failed";
-type Sort = "new" | "old" | "name" | "size" | "status";
 
-const SORT_KEY = "hydra.sort";
-const SORT_OPTIONS: Sort[] = ["new", "old", "name", "size", "status"];
 
 const list = $<HTMLUListElement>("#list");
-const empty = $("#empty");
 const urlInput = $<HTMLInputElement>("#url-input");
 const kindSelect = $<HTMLSelectElement>("#kind-select");
 const addForm = $<HTMLFormElement>("#add-form");
@@ -56,10 +49,7 @@ const targetDirBtn = $<HTMLButtonElement>("#target-dir-btn");
 const targetDirLabel = $<HTMLInputElement>("#target-dir-label");
 const optionsBtn = $<HTMLButtonElement>("#options-btn");
 const optionsPop = $<HTMLElement>("#options-pop");
-const throughput = $("#throughput");
-const filters = $("#filters");
 const searchInput = $<HTMLInputElement>("#search-input");
-const sortSelect = $<HTMLSelectElement>("#sort-select");
 const capturePill = $<HTMLButtonElement>("#capture-pill");
 const captureDot = $("#capture-dot");
 const captureLabel = $("#capture-label");
@@ -67,9 +57,6 @@ const captureFooter = $("#capture-footer");
 const footerInfo = $("#footer-info");
 const drawer = $<HTMLElement>("#settings-drawer");
 let downloads: Download[] = [];
-let filter: Filter = "all";
-let query = "";
-let sort: Sort = readSort();
 let settings: Settings | null = null;
 let info: AppInfo | null = null;
 let adding = false;
@@ -85,142 +72,10 @@ const content = document.querySelector<HTMLElement>(".content")!;
 /* Satir olusturma/guncelleme ui/rows.ts icinde (davranis ayni). */
 
 
-function readSort(): Sort {
-  try {
-    const stored = localStorage.getItem(SORT_KEY);
-    if (stored && SORT_OPTIONS.includes(stored as Sort)) return stored as Sort;
-  } catch {
-    // localStorage kapalı olabilir; varsayılana düş.
-  }
-  return "new";
-}
-
-function writeSort(next: Sort) {
-  try {
-    localStorage.setItem(SORT_KEY, next);
-  } catch {
-    // sessiz: tercih kaydedilemezse sıralama yine çalışır
-  }
-}
-
-const normalizeQuery = (value: string) => value.trim().toLocaleLowerCase("tr");
-
-function queryMatches(item: Download): boolean {
-  const needle = normalizeQuery(query);
-  if (needle.length === 0) return true;
-  const haystack = `${item.filename} ${item.url}`.toLocaleLowerCase("tr");
-  return haystack.includes(needle);
-}
-
-function matches(item: Download): boolean {
-  if (!queryMatches(item)) return false;
-  switch (filter) {
-    case "all":
-      return true;
-    case "active":
-      return item.status === "downloading";
-    case "queued":
-      return item.status === "queued" || item.status === "paused";
-    case "done":
-      return item.status === "completed";
-    case "failed":
-      return item.status === "failed" || item.status === "cancelled";
-  }
-}
-
-/** Sıralama tercihi; eşitlikte eski kayıt üstte kalsın diye createdAt ikinci anahtar. */
-function sortDownloads(items: Download[]): Download[] {
-  const copy = [...items];
-  const newestFirst = (a: Download, b: Download) => b.createdAt - a.createdAt;
-  switch (sort) {
-    case "old":
-      copy.sort((a, b) => a.createdAt - b.createdAt);
-      break;
-    case "name":
-      copy.sort(
-        (a, b) => a.filename.localeCompare(b.filename, "tr") || newestFirst(a, b),
-      );
-      break;
-    case "size":
-      copy.sort(
-        (a, b) => (b.totalBytes ?? -1) - (a.totalBytes ?? -1) || newestFirst(a, b),
-      );
-      break;
-    case "status":
-      copy.sort(
-        (a, b) => a.status.localeCompare(b.status, "tr") || newestFirst(a, b),
-      );
-      break;
-    case "new":
-    default:
-      copy.sort(newestFirst);
-      break;
-  }
-  return copy;
-}
-
-// ---------------------------------------------------------------------------
-// Liste çizimi — sanal pencere (>150 kayıt) + toplu seçim
-// ---------------------------------------------------------------------------
-
-const selectbar = $<HTMLElement>("#selectbar");
-
-function render() {
-  const visible = sortDownloads(downloads.filter(matches));
-  renderList(visible, selection);
-
-  empty.hidden = visible.length > 0;
-  if (visible.length === 0 && downloads.length > 0) {
-    if (normalizeQuery(query).length > 0) {
-      empty.querySelector("h2")!.textContent = t("Aramanla eşleşen kayıt yok");
-      const p = empty.querySelector("p")!;
-      p.textContent = tt`"${query.trim()}" için sonuç bulunamadı. Aramayı temizleyip başka bir şey deneyebilirsin.`;
-    } else {
-      empty.querySelector("h2")!.textContent = t("Bu filtrede kayıt yok");
-      empty.querySelector("p")!.textContent =
-        "Başka bir sekmeye geçebilir ya da yeni bir bağlantı ekleyebilirsin.";
-    }
-  } else {
-    empty.querySelector("h2")!.textContent = t("Henüz indirme yok");
-    empty.querySelector("p")!.innerHTML =
-      "Bir bağlantı yapıştırıp <b>Ekle</b>'ye bas. Hydra dosyayı parçalara bölüp paralel çeker; kapatıp açsan bile kaldığı yerden devam eder.";
-  }
-
-  updateCounts();
-  updateThroughput();
-  updateTitle();
-}
-
-function updateCounts() {
-  // Sayımlar aramayı dikkate alır: arama açıkken "Tümü 1" gibi daralır.
-  const scoped = downloads.filter(queryMatches);
-  const count = (fn: (d: Download) => boolean) => scoped.filter(fn).length;
-  $("#count-all").textContent = String(scoped.length);
-  $("#count-active").textContent = String(count((d) => d.status === "downloading"));
-  $("#count-queued").textContent = String(
-    count((d) => d.status === "queued" || d.status === "paused"),
-  );
-  $("#count-done").textContent = String(count((d) => d.status === "completed"));
-  $("#count-failed").textContent = String(
-    count((d) => d.status === "failed" || d.status === "cancelled"),
-  );
-}
-
-function updateThroughput() {
-  const active = downloads.filter((d) => d.status === "downloading");
-  const speed = active.reduce((sum, d) => sum + d.speedBps, 0);
-  throughput.textContent =
-    active.length > 0
-      ? `${active.length} aktif · ${formatBytes(speed)}/s`
-      : downloads.length > 0
-        ? "boşta"
-        : "";
-}
-
-function updateTitle() {
-  const active = downloads.filter((d) => d.status === "downloading").length;
-  document.title = active > 0 ? `Hydra DL — ${active} indirme` : "Hydra DL";
-}
+initToolbar({
+  getDownloads: () => downloads,
+  selection,
+});
 
 
 /** Seçilen klasörü gösterir; seçim yoksa varsayılan indirme klasörü yazılır. */
@@ -433,6 +288,8 @@ list.addEventListener("click", async (event) => {
 });
 
 
+const selectbar = $<HTMLElement>("#selectbar");
+
 selectbar.addEventListener("click", (event) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-bulk]");
   if (!button) return;
@@ -448,43 +305,8 @@ selectbar.addEventListener("click", (event) => {
   }
 });
 
-content.addEventListener("scroll", () => scheduleScrollRender(() => sortDownloads(downloads.filter(matches)), selection), { passive: true });
-window.addEventListener("resize", () => scheduleScrollRender(() => sortDownloads(downloads.filter(matches)), selection));
-
-filters.addEventListener("click", (event) => {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-filter]");
-  if (!button) return;
-  filter = button.dataset.filter as Filter;
-  for (const chip of filters.querySelectorAll("button")) {
-    chip.classList.toggle("active", chip === button);
-  }
-  resetRows();
-  render();
-});
-
-// Arama: yazdıkça süzer (kayıt sayısı yüzlerle sınırlı, debounce gereksiz).
-searchInput.addEventListener("input", () => {
-  query = searchInput.value;
-  resetRows();
-  render();
-});
-
-// Sıralama: tercih kalıcı (localStorage), satırlar yeniden dizilir.
-sortSelect.value = sort;
-sortSelect.addEventListener("change", () => {
-  sort = sortSelect.value as Sort;
-  writeSort(sort);
-  render();
-});
-
-$("#clear-btn").addEventListener("click", async () => {
-  try {
-    await api.clearFinished(false);
-    toast("Biten kayıtlar temizlendi", "info");
-  } catch (err) {
-    toast(String(err), "error");
-  }
-});
+content.addEventListener("scroll", () => scheduleScrollRender(visibleDownloads, selection), { passive: true });
+window.addEventListener("resize", () => scheduleScrollRender(visibleDownloads, selection));
 
 $("#paste-btn").addEventListener("click", async () => {
   try {
@@ -597,7 +419,7 @@ window.addEventListener("keydown", (event) => {
     if (!drawer.hidden) closeSettings();
     if (document.activeElement === searchInput && searchInput.value.length > 0) {
       searchInput.value = "";
-      query = "";
+      clearQuery();
       resetRows();
       render();
     }
@@ -630,7 +452,7 @@ window.addEventListener("keydown", (event) => {
   // Ctrl+A (yazı alanında değilken) → görünen tüm kayıtları seç.
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" && !typing) {
     event.preventDefault();
-    for (const item of sortDownloads(downloads.filter(matches))) selection.add(item.id);
+    for (const item of visibleDownloads()) selection.add(item.id);
     syncRowChecks(selection);
     renderSelectionBar(() => downloads, selection);
   }  // Toplu içe aktarma: Ctrl+Shift+V (panoda liste varsa pencere hazır gelir).
