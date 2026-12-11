@@ -61,10 +61,8 @@ daha kötüydü). Doğru çözüm ikinci eklemeyi reddetmek → v1.0 sonrası. `
 
 **Bitti:** tema (nötr + tek indigo vurgu + AA kontrast), kuyruk düzeni (kart → düz satır),
 ekleme çubuğu 7 → 4 kontrol, sağ detay paneli (`#files-sheet` kaldırıldı), erişilebilirlik
-taraması (klavye + `:focus-visible` + `prefers-reduced-motion` + canlı bölge), yeni ikon/logo.
-
-**Kalan:** `main.ts` modül bölünmesi — `src/ui/dom.ts` + `format.ts` çıktı; liste, inceleme
-ve ayarlar blokları henüz taşınmadı (`main.ts` ~2370 satır).
+taraması (klavye + `:focus-visible` + `prefers-reduced-motion` + canlı bölge), yeni ikon/logo,
+**`main.ts` modül bölünmesi tamamlandı** (2341 → 302 satır, `src/ui/` 18 modül).
 
 ## Codex danışması (nasıl kullanıldı)
 

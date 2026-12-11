@@ -50,9 +50,11 @@ Tasarım kararları **Codex CLI** danışmasıyla (`docs/design-consult-codex.md
 | Sağ detay paneli; `#files-sheet` **kaldırıldı** (tek yol) | harness: `#files-sheet` sayısı 0 |
 | Yeni uygulama ikonu + logo (Codex `image_generation`, 1024px → 32/128/256/512/.ico) | 32×32 gözle doğrulandı |
 
-**Kalan:** `main.ts` modül bölünmesi (`ui/dom.ts` + `format.ts` çıktı; liste/inceleme/ayarlar
-henüz taşınmadı). Kapılar: 205 Rust testi + fmt + clippy + build + harness + web-ui +
-i18n 25 + links 27 + virtual 28 + schedule 24 + updater 17 + eklenti 30 + security — hepsi PASS.
+| `main.ts` modül bölünmesi: 2341 → **302 satır**, `src/ui/` 18 modül | her dilim harness PASS, davranış aynı |
+| i18n denetimi kaynağı tarıyor (t() + title: alanları) | 8 eksik anahtar bulundu ve kapatıldı |
+
+Kapılar: 205 Rust testi + fmt + clippy + build + harness + web-ui + i18n 25 + links 27 +
+virtual 28 + schedule 24 + updater 17 + eklenti 30 + security — hepsi PASS.
 
 ## Doğrulanmış (önceki oturumlar, kanıt var)
 

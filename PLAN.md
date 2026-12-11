@@ -137,8 +137,10 @@ v0.2 = "IDM'den iyi" temeli. Sıra bağımlılığa göre; üstteki bitmeden alt
       `prefers-reduced-motion`, ekleme çubuğu 7 → 4 kontrol (`Seçenekler` menüsü),
       **sağ detay paneli** (`#files-sheet` kaldırıldı — tek yol), yeni uygulama ikonu ve
       logo. Tasarım danışması: `docs/design-consult-codex.md`.
-- [ ] **`main.ts` modülerleştirme (devam):** `src/ui/dom.ts` + `format.ts` çıkarıldı;
-      kalan bloklar (liste, inceleme, ayarlar) henüz taşınmadı — `main.ts` ~2370 satır.
+- [x] **`main.ts` modülerleştirme:** 2341 → 302 satır; `src/ui/` altında 18 modül
+      (dom, format, rows, list, selection, filelist, detail, inspect, bulk, settings,
+      toolbar, addbar, capture, clipboard, updatestrip, shortcuts, modal, toast).
+      Her dilim harness yeşiliyle commit'lendi; davranış değişmedi.
 - [ ] Linux/macOS deneysel hedefler
 
 ## Bilinçli olarak yapılmayacaklar

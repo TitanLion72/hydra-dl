@@ -53,6 +53,7 @@ node tools/net-capture-check.mjs                     # eklenti ağ yakalama
 | `src/` | masaüstü arayüzü (vanilla TS); durum yalnız `downloads:changed` |
 | `webapp/i18n.js` | **yerelleştirme motoru (tek kaynak, saf)**: `t`/`tt`, `localizeDom`; `i18n-en.js` sözlük, `i18n.d.ts` tipler, `src/i18n.ts` köprü |
 | `src/virtual.ts` | **sanal liste matematiği** (saf): satır ofsetleri, görünen pencere, kaydırma kırpma |
+| `src/ui/` | masaüstü arayüz modülleri: `dom`/`format` yardımcıları, `rows` satır, `list` sanal pencere, `selection` toplu işlem, `filelist` dosya seçimi, `detail` sağ panel, `inspect` inceleme, `bulk` toplu içe aktarma, `settings` ayarlar, `toolbar` filtre/arama/sıralama, `addbar` ekleme çubuğu, `capture`, `clipboard`, `updatestrip`, `shortcuts`, `modal`, `toast`. `main.ts` yalnız kabuk (~300 satır) |
 | `src/updater.ts` | güncelleme çalışma zamanı; `updater-logic.ts` saf kararlar (atlanan/bekleyen sürüm) |
 | `webapp/` | telefonda çalışan statik arayüz (derleme yok, SSE) |
 | `webapp/links.js` | **toplu içe aktarma ayrıştırıcısı** (saf): satır/virgül, `<sarmal>`, `magnet`, yinelenen eleme, 500 sınırı |
