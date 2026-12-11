@@ -1,6 +1,6 @@
 import "./styles.css";
 import "./sheet.css";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
   api,
   onDownloads,
@@ -8,13 +8,11 @@ import {
   onYtdlpInstall,
   type AppInfo,
   type Download,
-  type InstallProgress,
   type Settings,
-  type YtdlpUpdateCheck,
 } from "./api";
 import { MAX_LINKS, parseLinkList } from "./links";
 import { pickClipboardLink, shouldFillLink } from "./clipboard-watch";
-import { localizeDom, normalizeLanguage, setLanguage, t, tt } from "./i18n";
+import { localizeDom, setLanguage, t, tt } from "./i18n";
 import {
   checkForUpdate,
   installUpdate,
@@ -26,7 +24,6 @@ import {
 import { $ } from "./ui/dom";
 import {
   formatBytes,
-  formatUptime,
 } from "./ui/format";
 import { closeModal, openModal } from "./ui/modal";
 import { toast } from "./ui/toast";
@@ -34,6 +31,13 @@ import { renderList, resetRows, scheduleScrollRender, syncRowChecks } from "./ui
 import { renderSelectionBar, runBulk } from "./ui/selection";
 import { closeDetail, detailIsOpen, openDetail } from "./ui/detail";
 import { closeProbe, initInspect, openProbe, probeIsOpen, syncProbeDir } from "./ui/inspect";
+import {
+  closeSettings,
+  initSettings,
+  openSettings,
+  refreshYtdlpStatusText,
+  renderInstallProgress,
+} from "./ui/settings";
 
 type Filter = "all" | "active" | "queued" | "done" | "failed";
 type Sort = "new" | "old" | "name" | "size" | "status";
@@ -657,172 +661,6 @@ async function loadInfo() {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Ayarlar
-// ---------------------------------------------------------------------------
-
-const setDir = $<HTMLInputElement>("#set-dir");
-const setConcurrent = $<HTMLInputElement>("#set-concurrent");
-const setConnections = $<HTMLInputElement>("#set-connections");
-const setSpeed = $<HTMLInputElement>("#set-speed");
-const setAutoResume = $<HTMLInputElement>("#set-autoresume");
-const setNotify = $<HTMLInputElement>("#set-notify");
-const setUpdateCheck = $<HTMLInputElement>("#set-update-check");
-const setClipboardWatch = $<HTMLInputElement>("#set-clipboard-watch");
-const setScheduleStart = $<HTMLInputElement>("#set-schedule-start");
-const setScheduleEnd = $<HTMLInputElement>("#set-schedule-end");
-const setProxy = $<HTMLInputElement>("#set-proxy");
-const setCapture = $<HTMLInputElement>("#set-capture");
-const setCapturePort = $<HTMLInputElement>("#set-capture-port");
-const captureUrl = $<HTMLInputElement>("#capture-url");
-const setYtdlp = $<HTMLInputElement>("#set-ytdlp");
-const setAsk = $<HTMLInputElement>("#set-ask");
-const setHunter = $<HTMLInputElement>("#set-hunter");
-const setWeb = $<HTMLInputElement>("#set-web");
-const setWebPort = $<HTMLInputElement>("#set-web-port");
-const setWebToken = $<HTMLInputElement>("#set-web-token");
-const setWebTls = $<HTMLInputElement>("#set-web-tls");
-const setTorrent = $<HTMLInputElement>("#set-torrent");
-const webUrl = $<HTMLInputElement>("#web-url");
-const qrRow = $("#qr-row");
-const webQr = $<HTMLImageElement>("#web-qr");
-const ytdlpStatus = $("#ytdlp-status");
-const ytdlpInstallStatus = $("#ytdlp-install-status");
-const installYtdlpBtn = $<HTMLButtonElement>("#install-ytdlp");
-const notifyTestBtn = $<HTMLButtonElement>("#notify-test");
-const saveSettingsBtn = $<HTMLButtonElement>("#save-settings");
-const aboutInfo = $("#about-info");
-const stateInfo = $("#state-info");
-
-function bindSettingsForm(source: Settings, appInfo: AppInfo | null) {
-  setDir.value = source.downloadDir;
-  languageSelect.value = normalizeLanguage(source.language);
-  setConcurrent.value = String(source.maxConcurrent);
-  setConnections.value = String(source.connections);
-  setSpeed.value = String(source.speedLimitKbps);
-  setAutoResume.checked = source.autoResume;
-  setNotify.checked = source.notifyOnFinish;
-  setUpdateCheck.checked = source.updateCheck !== false;
-  setClipboardWatch.checked = Boolean(source.clipboardWatch);
-  setScheduleStart.value = source.scheduleStart ?? "";
-  setScheduleEnd.value = source.scheduleEnd ?? "";
-  setProxy.value = source.proxyUrl ?? "";
-  setCapture.checked = source.captureEnabled;
-  setCapturePort.value = String(source.capturePort);
-  captureUrl.value =
-    appInfo?.capture.url ?? `http://127.0.0.1:${source.capturePort}`;
-  setAsk.checked = source.askOnDownload;
-  setHunter.checked = source.hunterEnabled;
-  setWeb.checked = source.webEnabled;
-  setWebPort.value = String(source.webPort);
-  setWebToken.value = source.webToken;
-  setWebTls.checked = source.webTls;
-  setTorrent.checked = source.torrentEnabled;
-  const web = appInfo?.web;
-  const scheme = source.webTls ? "https" : "http";
-  webUrl.value = web?.url ?? `${scheme}://127.0.0.1:${source.webPort}`;
-  if (appInfo?.webQr) {
-    webQr.src = appInfo.webQr;
-    qrRow.hidden = false;
-  } else {
-    qrRow.hidden = true;
-  }
-  setYtdlp.value = source.ytdlpPath;
-  const availability = appInfo?.ytdlp;
-  ytdlpStatus.textContent = availability?.available
-    ? `Bulundu: ${availability.path}${availability.version ? ` (v${availability.version})` : ""}`
-    : "yt-dlp bulunamadı — video indirmeleri için gerekli.";
-  ytdlpStatus.className = `hint ${availability?.available ? "ok" : "warn"}`;
-  aboutInfo.textContent = appInfo
-    ? `Sürüm ${appInfo.version} · çalışma süresi ${formatUptime(appInfo.uptimeSecs)}`
-    : "";
-  stateInfo.textContent = appInfo ? tt`Durum dosyası: ${appInfo.statePath}` : "";
-}
-
-async function openSettings() {
-  // Çekmece **hemen** açılır; alanlar veri gelince dolar. Böylece yavaş bir
-  // arka uç çağrısı (ör. yt-dlp sürüm kontrolü) arayüzü kilitlemez.
-  const hadData = Boolean(settings && info);
-  if (hadData) {
-    bindSettingsForm(settings!, info!);
-    updateCapture(info!);
-  }
-  overlay.hidden = false;
-  drawer.hidden = false;
-  requestAnimationFrame(() => drawer.classList.add("open"));
-
-  saveSettingsBtn.disabled = true;
-  try {
-    const [loaded, loadedInfo] = await Promise.all([api.getSettings(), api.appInfo()]);
-    settings = loaded;
-    info = loadedInfo;
-    bindSettingsForm(loaded, loadedInfo);
-    updateCapture(loadedInfo);
-    footerInfo.textContent = `Hydra DL v${loadedInfo.version} · ${loadedInfo.downloadDir}`;
-  } catch (err) {
-    toast(String(err), "error");
-    if (!hadData) closeSettings();
-  } finally {
-    saveSettingsBtn.disabled = false;
-  }
-}
-
-function closeSettings() {
-  drawer.classList.remove("open");
-  overlay.hidden = true;
-  setTimeout(() => {
-    drawer.hidden = true;
-  }, 220);
-}
-
-async function saveSettings() {
-  if (!settings) return;
-  const next: Settings = {
-    ...settings,
-    downloadDir: setDir.value.trim(),
-    maxConcurrent: clampNumber(setConcurrent.value, 1, 10, 3),
-    connections: clampNumber(setConnections.value, 1, 16, 8),
-    speedLimitKbps: clampNumber(setSpeed.value, 0, 10_000_000, 0),
-    autoResume: setAutoResume.checked,
-    notifyOnFinish: setNotify.checked,
-    updateCheck: setUpdateCheck.checked,
-    clipboardWatch: setClipboardWatch.checked,
-    scheduleStart: setScheduleStart.value.trim(),
-    scheduleEnd: setScheduleEnd.value.trim(),
-    proxyUrl: setProxy.value.trim(),
-    captureEnabled: setCapture.checked,
-    capturePort: clampNumber(setCapturePort.value, 1024, 65535, 6712),
-    ytdlpPath: setYtdlp.value.trim(),
-    askOnDownload: setAsk.checked,
-    hunterEnabled: setHunter.checked,
-    webEnabled: setWeb.checked,
-    webPort: clampNumber(setWebPort.value, 1024, 65535, 6790),
-    webToken: setWebToken.value.trim().replace(/[^A-Za-z0-9]/g, ""),
-    webTls: setWebTls.checked,
-    torrentEnabled: setTorrent.checked,
-    language: normalizeLanguage(languageSelect.value),
-  };
-  try {
-    settings = await api.saveSettings(next);
-    // Dil değiştiyse arayüzü hemen uygula (yeniden başlatma gerekmesin).
-    applyLanguage(settings.language);
-    await loadInfo();
-    bindSettingsForm(settings, info);
-    toast("Ayarlar kaydedildi", "success");
-    closeSettings();
-  } catch (err) {
-    toast(String(err), "error");
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Dil / yerelleştirme
-// ---------------------------------------------------------------------------
-
-const languageSelect = $<HTMLSelectElement>("#set-language");
-// Seçim anında uygula (anında geri bildirim); kalıcı olması için Kaydet gerekir.
-languageSelect.addEventListener("change", () => applyLanguage(languageSelect.value));
-
 /**
  * Arayüz dilini uygular: statik HTML metinlerini çevirir ve belge dilini ayarlar.
  *
@@ -841,331 +679,23 @@ function applyLanguage(language: string) {
   refreshYtdlpStatusText();
 }
 
-/** Dinamik yt-dlp durum metnini aktif dilde yeniden yazar. */
-function refreshYtdlpStatusText() {
-  const availability = info?.ytdlp;
-  if (!availability) return;
-  ytdlpStatus.textContent = availability.available
-    ? `Bulundu: ${availability.path}${availability.version ? ` (v${availability.version})` : ""}`
-    : "yt-dlp bulunamadı — video indirmeleri için gerekli.";
-  ytdlpStatus.className = `hint ${availability.available ? "ok" : "warn"}`;
-}
-
-function clampNumber(raw: string, min: number, max: number, fallback: number): number {
-  const value = Number.parseInt(raw, 10);
-  if (!Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, value));
-}
-
-$("#settings-btn").addEventListener("click", () => void openSettings());
-capturePill.addEventListener("click", () => void openSettings());
-$("#settings-close").addEventListener("click", closeSettings);
-$("#cancel-settings").addEventListener("click", closeSettings);
-overlay.addEventListener("click", closeSettings);
-saveSettingsBtn.addEventListener("click", () => void saveSettings());
-
-$("#gen-token").addEventListener("click", () => {
-  const bytes = new Uint8Array(6);
-  crypto.getRandomValues(bytes);
-  setWebToken.value = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+initSettings({
+  getSettings: () => settings,
+  setSettings: (s) => {
+    settings = s;
+  },
+  getInfo: () => info,
+  setInfo: (i) => {
+    info = i;
+  },
+  loadInfo: () => loadInfo(),
+  updateCapture,
+  applyLanguage: (language) => applyLanguage(language),
+  setFooterInfo: (text) => {
+    footerInfo.textContent = text;
+  },
 });
 
-$("#copy-web").addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText(webUrl.value);
-    toast("Web adresi kopyalandı", "success");
-  } catch {
-    webUrl.select();
-    toast("Kopyalanamadı — elle seçip Ctrl+C kullan", "info");
-  }
-});
-
-// ---------------------------------------------------------------------------
-// yt-dlp kurulumu
-// ---------------------------------------------------------------------------
-
-function renderInstallProgress(progress: InstallProgress) {
-  if (progress.stage === "downloading") {
-    const total = progress.total;
-    if (total && total > 0) {
-      const percentText = `${Math.round((progress.downloaded / total) * 100)}%`;
-      ytdlpInstallStatus.textContent = tt`İndiriliyor… ${percentText} (${formatBytes(progress.downloaded)} / ${formatBytes(total)})`;
-    } else {
-      ytdlpInstallStatus.textContent = tt`İndiriliyor… ${formatBytes(progress.downloaded)}`;
-    }
-    ytdlpInstallStatus.className = "hint";
-    return;
-  }
-  if (progress.stage === "verifying") {
-    ytdlpInstallStatus.textContent = t("Doğrulanıyor…");
-    ytdlpInstallStatus.className = "hint";
-    return;
-  }
-  if (progress.stage === "done") {
-    ytdlpInstallStatus.textContent = t("Kuruldu ve doğrulandı.");
-    ytdlpInstallStatus.className = "hint ok";
-    return;
-  }
-  if (progress.stage === "failed") {
-    ytdlpInstallStatus.textContent = progress.error ?? t("Kurulum başarısız");
-    ytdlpInstallStatus.className = "hint warn";
-  }
-}
-
-installYtdlpBtn.addEventListener("click", async () => {
-  installYtdlpBtn.disabled = true;
-  ytdlpInstallStatus.textContent = t("Başlatılıyor…");
-  ytdlpInstallStatus.className = "hint";
-  try {
-    const status = await api.installYtdlp();
-    if (status.available) {
-      toast("yt-dlp kuruldu", "success");
-      await loadInfo();
-      if (settings) bindSettingsForm(settings, info);
-    }
-  } catch (err) {
-    ytdlpInstallStatus.textContent = String(err);
-    ytdlpInstallStatus.className = "hint warn";
-    toast(String(err), "error");
-  } finally {
-    installYtdlpBtn.disabled = false;
-  }
-});
-
-// ---------------------------------------------------------------------------
-// yt-dlp güncelleme
-// ---------------------------------------------------------------------------
-
-const checkYtdlpBtn = $<HTMLButtonElement>("#check-ytdlp");
-const updateYtdlpBtn = $<HTMLButtonElement>("#update-ytdlp");
-const ytdlpUpdateStatus = $("#ytdlp-update-status");
-/** Son kontrolün sonucu: "Güncelle" düğmesi bunu kullanır. */
-let pendingUpdate: string | null = null;
-
-function renderUpdateCheck(check: YtdlpUpdateCheck) {
-  pendingUpdate = null;
-  updateYtdlpBtn.hidden = true;
-
-  if (check.error) {
-    ytdlpUpdateStatus.textContent = check.error;
-    ytdlpUpdateStatus.className = "hint warn";
-    return;
-  }
-  if (!check.latest) {
-    ytdlpUpdateStatus.textContent = t("Son sürüm öğrenilemedi.");
-    ytdlpUpdateStatus.className = "hint warn";
-    return;
-  }
-  if (check.updateAvailable) {
-    pendingUpdate = check.latest;
-    ytdlpUpdateStatus.textContent = tt`Yeni sürüm: ${check.latest} (kurulu ${check.current ?? t("bilinmiyor")})`;
-    ytdlpUpdateStatus.className = "hint warn";
-    updateYtdlpBtn.hidden = false;
-    updateYtdlpBtn.textContent = tt`Güncelle (${check.latest})`;
-    return;
-  }
-  ytdlpUpdateStatus.textContent = tt`Güncel — son sürüm ${check.latest}.`;
-  ytdlpUpdateStatus.className = "hint ok";
-}
-
-checkYtdlpBtn.addEventListener("click", async () => {
-  checkYtdlpBtn.disabled = true;
-  updateYtdlpBtn.disabled = true;
-  ytdlpUpdateStatus.textContent = "Kontrol ediliyor…";
-  ytdlpUpdateStatus.className = "hint";
-  try {
-    renderUpdateCheck(await api.checkYtdlpUpdate());
-  } catch (err) {
-    ytdlpUpdateStatus.textContent = String(err);
-    ytdlpUpdateStatus.className = "hint warn";
-  } finally {
-    checkYtdlpBtn.disabled = false;
-    updateYtdlpBtn.disabled = false;
-  }
-});
-
-updateYtdlpBtn.addEventListener("click", async () => {
-  if (!pendingUpdate) return;
-  const previous = pendingUpdate;
-  checkYtdlpBtn.disabled = true;
-  updateYtdlpBtn.disabled = true;
-  ytdlpUpdateStatus.textContent = tt`Güncelleniyor → ${previous}…`;
-  ytdlpUpdateStatus.className = "hint";
-  try {
-    // Güncelleme = aynı kurulum yolu (indir → doğrula → yerine koy).
-    const status = await api.installYtdlp();
-    if (status.available) {
-      toast(tt`yt-dlp ${status.version ?? previous} sürümüne güncellendi`, "success");
-      ytdlpUpdateStatus.textContent = tt`Güncellendi: ${status.version ?? previous}.`;
-      ytdlpUpdateStatus.className = "hint ok";
-      pendingUpdate = null;
-      updateYtdlpBtn.hidden = true;
-      await loadInfo();
-      if (settings) bindSettingsForm(settings, info);
-    }
-  } catch (err) {
-    ytdlpUpdateStatus.textContent = String(err);
-    ytdlpUpdateStatus.className = "hint warn";
-    toast(String(err), "error");
-  } finally {
-    checkYtdlpBtn.disabled = false;
-    updateYtdlpBtn.disabled = false;
-  }
-});
-
-notifyTestBtn.addEventListener("click", async () => {
-  notifyTestBtn.disabled = true;
-  try {
-    await api.notifyTest();
-    toast("Test bildirimi gönderildi", "success");
-  } catch (err) {
-    toast(tt`Bildirim gönderilemedi: ${String(err)}`, "error");
-  } finally {
-    notifyTestBtn.disabled = false;
-  }
-});
-
-// ---------------------------------------------------------------------------
-// Ayarları dışa / içe aktarma (yedekleme)
-// ---------------------------------------------------------------------------
-
-const backupStatus = $("#backup-status");
-const exportTokenBox = $<HTMLInputElement>("#export-token");
-
-/** Alan adlarını kullanıcıya gösterilecek Türkçe etiketlere çevirir. */
-const SETTING_LABELS: Record<string, string> = {
-  downloadDir: "indirme klasörü",
-  maxConcurrent: "eşzamanlı indirme",
-  connections: "bağlantı sayısı",
-  speedLimitKbps: "hız sınırı",
-  captureEnabled: "yakalama",
-  capturePort: "yakalama portu",
-  ytdlpPath: "yt-dlp yolu",
-  autoResume: "otomatik devam",
-  askOnDownload: "eklenti onayı",
-  hunterEnabled: "avcı modu",
-  webEnabled: "web arayüzü",
-  webPort: "web portu",
-  webBind: "dinleme adresi",
-  webToken: "erişim anahtarı",
-  webTls: "HTTPS",
-  torrentEnabled: "torrent",
-  notifyOnFinish: "bildirimler",
-  updateCheck: "güncelleme kontrolü",
-  clipboardWatch: "pano izleme",
-  proxyUrl: "proxy",
-  language: "dil",
-};
-
-function labelOf(key: string): string {
-  return SETTING_LABELS[key] ?? key;
-}
-
-function setBackupStatus(message: string, tone: "" | "ok" | "warn" = "") {
-  backupStatus.textContent = message;
-  backupStatus.className = `hint ${tone}`.trim();
-}
-
-$("#export-settings").addEventListener("click", async () => {
-  const button = $<HTMLButtonElement>("#export-settings");
-  button.disabled = true;
-  try {
-    const chosen = await save({
-      defaultPath: `hydra-ayarlar-${new Date().toISOString().slice(0, 10)}.json`,
-      filters: [{ name: "JSON", extensions: ["json"] }],
-      title: "Ayarları dışa aktar",
-    });
-    if (typeof chosen !== "string" || !chosen.trim()) {
-      setBackupStatus("Vazgeçildi.");
-      return;
-    }
-    const written = await api.exportSettingsTo(chosen, exportTokenBox.checked);
-    const withToken = exportTokenBox.checked ? " (erişim anahtarı dahil)" : "";
-    setBackupStatus(`Aktarıldı${withToken}: ${written}`, "ok");
-    toast("Ayarlar dışa aktarıldı", "success");
-  } catch (err) {
-    setBackupStatus(String(err), "warn");
-    toast(String(err), "error");
-  } finally {
-    button.disabled = false;
-  }
-});
-
-$("#import-settings").addEventListener("click", async () => {
-  const button = $<HTMLButtonElement>("#import-settings");
-  button.disabled = true;
-  try {
-    const chosen = await open({
-      multiple: false,
-      filters: [{ name: "JSON", extensions: ["json"] }],
-      title: "Ayar dosyası seç",
-    });
-    if (typeof chosen !== "string" || !chosen.trim()) {
-      setBackupStatus("Vazgeçildi.");
-      return;
-    }
-    const report = await api.importSettingsFrom(chosen);
-    // Uygulanan ayarları forma yansıt ve bilgi durumunu tazele.
-    settings = report.settings;
-    await loadInfo();
-    bindSettingsForm(report.settings, info);
-
-    const parts: string[] = [];
-    if (report.changed.length > 0) {
-      parts.push(`${report.changed.length} ayar güncellendi (${report.changed.map(labelOf).join(", ")})`);
-    } else {
-      parts.push("Dosyadaki ayarlar zaten geçerliydi");
-    }
-    if (report.warnings.length > 0) parts.push(report.warnings.join(" "));
-    setBackupStatus(parts.join(" · "), report.warnings.length > 0 ? "warn" : "ok");
-    toast(
-      report.changed.length > 0 ? "Ayarlar içe aktarıldı" : "Değişiklik yok",
-      report.warnings.length > 0 ? "info" : "success",
-    );
-  } catch (err) {
-    setBackupStatus(String(err), "warn");
-    toast(String(err), "error");
-  } finally {
-    button.disabled = false;
-  }
-});
-
-$("#browse-btn").addEventListener("click", async () => {  try {
-    const chosen = await open({
-      directory: true,
-      multiple: false,
-      defaultPath: setDir.value || undefined,
-      title: "İndirme klasörü seç",
-    });
-    if (typeof chosen === "string") setDir.value = chosen;
-  } catch (err) {
-    toast(String(err), "error");
-  }
-});
-
-$("#copy-capture").addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText(captureUrl.value);
-    toast("Adres kopyalandı", "success");
-  } catch {
-    captureUrl.select();
-    toast("Kopyalanamadı — elle seçip Ctrl+C kullan", "info");
-  }
-});
-
-setCapture.addEventListener("change", () => {
-  captureUrl.value = `http://127.0.0.1:${setCapturePort.value || 6712}`;
-});
-
-setCapturePort.addEventListener("input", () => {
-  if (setCapture.checked) {
-    captureUrl.value = `http://127.0.0.1:${setCapturePort.value || 6712}`;
-  }
-});
-
-setWebPort.addEventListener("input", () => {
-  webUrl.value = `http://127.0.0.1:${setWebPort.value || 6790}`;
-});
 
 // ---------------------------------------------------------------------------
 // Kısayollar
