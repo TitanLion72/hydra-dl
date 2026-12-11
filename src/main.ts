@@ -9,15 +9,11 @@ import {
   type Download,
   type Settings,
 } from "./api";
-import { pickClipboardLink, shouldFillLink } from "./clipboard-watch";
-import { localizeDom, setLanguage, t, tt } from "./i18n";
+import { localizeDom, setLanguage, tt } from "./i18n";
 import {
   checkForUpdate,
-  installUpdate,
   reportPendingFailure,
-  skipVersion,
   STARTUP_CHECK_DELAY_MS,
-  type UpdaterHooks,
 } from "./updater";
 import { $ } from "./ui/dom";
 import { toast } from "./ui/toast";
@@ -28,6 +24,9 @@ import { closeProbe, initInspect, openProbe, probeIsOpen } from "./ui/inspect";
 import { bulkIsOpen, closeBulk, initBulk, openBulk } from "./ui/bulk";
 import { clearQuery, initToolbar, render, visibleDownloads } from "./ui/toolbar";
 import { initAddBar, paintTargetDir, pickTargetDir } from "./ui/addbar";
+import { updateCapture } from "./ui/capture";
+import { startClipboardWatch } from "./ui/clipboard";
+import { updateHooks } from "./ui/updatestrip";
 import {
   closeSettings,
   initSettings,
@@ -45,10 +44,6 @@ const addBtn = $<HTMLButtonElement>("#add-btn");
 const addHint = $("#add-hint");
 const optionsBtn = $<HTMLButtonElement>("#options-btn");
 const searchInput = $<HTMLInputElement>("#search-input");
-const capturePill = $<HTMLButtonElement>("#capture-pill");
-const captureDot = $("#capture-dot");
-const captureLabel = $("#capture-label");
-const captureFooter = $("#capture-footer");
 const footerInfo = $("#footer-info");
 const drawer = $<HTMLElement>("#settings-drawer");
 let downloads: Download[] = [];
@@ -209,21 +204,6 @@ selectbar.addEventListener("click", (event) => {
 content.addEventListener("scroll", () => scheduleScrollRender(visibleDownloads, selection), { passive: true });
 window.addEventListener("resize", () => scheduleScrollRender(visibleDownloads, selection));
 
-function captureText(state: { enabled: boolean; running: boolean; url: string | null }): string {
-  if (!state.enabled) return "yakalama kapalı";
-  if (!state.running) return "yakalama bekliyor";
-  return `yakalama :${state.url?.split(":").pop() ?? ""}`;
-}
-
-function updateCapture(info: AppInfo | null) {
-  if (!info) return;
-  const state = info.capture;
-  captureDot.className = `status-dot ${state.running ? "on" : state.enabled ? "warn" : "off"}`;
-  captureLabel.textContent = captureText(state);
-  captureFooter.textContent = state.running && state.url ? `Eklenti: ${state.url}/add` : "";
-  capturePill.title = state.url ? `${state.url}/health` : t("Yakalama sunucusu kapalı");
-}
-
 async function loadInfo() {
   try {
     info = await api.appInfo();
@@ -348,128 +328,6 @@ window.addEventListener("keydown", (event) => {
       openBulk(text);
     })();
   }
-});
-
-// ---------------------------------------------------------------------------
-// Pano izleme
-// ---------------------------------------------------------------------------
-
-/**
- * Pano izleme: kullanıcı bir bağlantı kopyaladığında adres alanını doldurur.
- *
- * Gizlilik: varsayılan **kapalı** (ayar açık değilse hiç pano okunmaz).
- * Pano yalnız pencere odaktayken okunur — arka planda çalışan bir uygulamanın
- * kullanıcının kopyaladığı her şeyi görmesi doğru değil.
- */
-function startClipboardWatch(enabled: boolean) {
-  if (!enabled) return;
-  let lastSeen: string | null = null;
-  let timer: number | null = null;
-
-  const poll = async () => {
-    if (document.hidden) return;
-    // Kullanıcı alana yazıyorsa dokunma: sürpriz metin değişimi en kötü deneyim.
-    if (document.activeElement === urlInput && urlInput.value.trim()) return;
-    let text = "";
-    try {
-      text = await navigator.clipboard.readText();
-    } catch {
-      return;
-    }
-    const picked = pickClipboardLink(text);
-    if (!shouldFillLink(picked, lastSeen, urlInput.value)) return;
-    lastSeen = picked;
-    urlInput.value = picked!;
-    urlInput.focus();
-    urlInput.select();
-  };
-
-  const start = () => {
-    if (timer !== null) return;
-    timer = window.setInterval(() => void poll(), 1500);
-  };
-  const stop = () => {
-    if (timer === null) return;
-    window.clearInterval(timer);
-    timer = null;
-  };
-
-  window.addEventListener("focus", () => {
-    void poll();
-    start();
-  });
-  window.addEventListener("blur", stop);
-  if (!document.hidden) start();
-}
-
-// ---------------------------------------------------------------------------
-// Güncelleme şeridi
-// ---------------------------------------------------------------------------
-
-const updateStrip = $<HTMLElement>("#update-strip");
-const updateText = $("#update-text");
-const updateInstall = $<HTMLButtonElement>("#update-install");
-const updateLater = $<HTMLButtonElement>("#update-later");
-
-/** Şeritte sunulan sürüm; "Sonra" bunu hatırlar. */
-let offeredVersion: string | null = null;
-
-/** Şeridi göster; hata durumunda kırmızı ton uygular. */
-function showUpdateStrip(message: string, tone: "info" | "error" = "info") {
-  updateText.textContent = message;
-  updateStrip.classList.toggle("error", tone === "error");
-  updateStrip.hidden = false;
-}
-
-function hideUpdateStrip() {
-  updateStrip.hidden = true;
-  updateStrip.classList.remove("error");
-}
-
-/** Şeridin düğmelerini tek yerden ayarla. */
-function setStripButtons(install: string | null, later: boolean) {
-  updateInstall.hidden = install === null;
-  if (install !== null) updateInstall.textContent = install;
-  updateLater.hidden = !later;
-}
-
-const updateHooks: UpdaterHooks = {
-  onAvailable(version) {
-    offeredVersion = version;
-    setStripButtons(t("Güncelle"), true);
-    showUpdateStrip(tt`Hydra DL ${version} hazır`);
-  },
-  onProgress(value) {
-    setStripButtons(null, false);
-    if (value === null) {
-      showUpdateStrip(t("İndiriliyor…"));
-      return;
-    }
-    const percentText = `${value}%`;
-    showUpdateStrip(tt`İndiriliyor… ${percentText}`);
-  },
-  onInstalling() {
-    setStripButtons(null, false);
-    showUpdateStrip(t("Kuruluyor, uygulama yeniden açılacak"));
-  },
-  onError(message) {
-    setStripButtons(t("Yeniden dene"), true);
-    showUpdateStrip(t(message), "error");
-  },
-  onFailedBefore(pendingVersion) {
-    // Yarım kalmış kurulumun sürümü "sunulan" sayılsın: "Sonra"ya basılırsa
-    // `skipVersion` bunu hatırlar ve aynı oturumdaki 3 sn'lik kontrol şeridi
-    // yeniden açmaz.
-    offeredVersion = pendingVersion;
-    setStripButtons(t("Yeniden dene"), true);
-    showUpdateStrip(t("Güncelleme tamamlanmadı — yeniden dene"), "error");
-  },
-};
-
-updateInstall.addEventListener("click", () => void installUpdate());
-updateLater.addEventListener("click", () => {
-  if (offeredVersion) skipVersion(offeredVersion);
-  hideUpdateStrip();
 });
 
 // ---------------------------------------------------------------------------
