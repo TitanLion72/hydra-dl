@@ -10,7 +10,7 @@ import {
   type Download,
   type Settings,
 } from "./api";
-import { MAX_LINKS, parseLinkList } from "./links";
+import { parseLinkList } from "./links";
 import { pickClipboardLink, shouldFillLink } from "./clipboard-watch";
 import { localizeDom, setLanguage, t, tt } from "./i18n";
 import {
@@ -25,12 +25,12 @@ import { $ } from "./ui/dom";
 import {
   formatBytes,
 } from "./ui/format";
-import { closeModal, openModal } from "./ui/modal";
 import { toast } from "./ui/toast";
 import { renderList, resetRows, scheduleScrollRender, syncRowChecks } from "./ui/list";
 import { renderSelectionBar, runBulk } from "./ui/selection";
 import { closeDetail, detailIsOpen, openDetail } from "./ui/detail";
 import { closeProbe, initInspect, openProbe, probeIsOpen, syncProbeDir } from "./ui/inspect";
+import { bulkIsOpen, closeBulk, initBulk, openBulk } from "./ui/bulk";
 import {
   closeSettings,
   initSettings,
@@ -65,7 +65,6 @@ const captureDot = $("#capture-dot");
 const captureLabel = $("#capture-label");
 const captureFooter = $("#capture-footer");
 const footerInfo = $("#footer-info");
-const overlay = $("#overlay");
 const drawer = $<HTMLElement>("#settings-drawer");
 let downloads: Download[] = [];
 let filter: Filter = "all";
@@ -315,145 +314,17 @@ async function addFromForm() {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Toplu içe aktarma
-// ---------------------------------------------------------------------------
-
-const bulkSheet = $<HTMLElement>("#bulk-sheet");
-const bulkText = $<HTMLTextAreaElement>("#bulk-text");
-const bulkSummary = $("#bulk-summary");
-const bulkRejected = $<HTMLElement>("#bulk-rejected");
-const bulkAddBtn = $<HTMLButtonElement>("#bulk-add");
-
-let bulkCloseTimer: ReturnType<typeof setTimeout> | null = null;
-let bulkAdding = false;
-
-function openBulk(initial = "") {
-  if (initial) bulkText.value = initial;
-  renderBulkPreview();
-  bulkSheet.hidden = false;
-  overlay.hidden = false;
-  if (bulkCloseTimer) {
-    clearTimeout(bulkCloseTimer);
-    bulkCloseTimer = null;
-  }
-  requestAnimationFrame(() => bulkSheet.classList.add("open"));
-  // `#bulk-btn` artik Secenekler menusunun icinde; menu kapaninca o dugme
-  // gizlenir ve odak kaybolur. Odağı menüyü açan düğmeye bağla.
-  openModal(bulkSheet, optionsBtn);
-}
-
-function closeBulk() {
-  if (bulkAdding) return;
-  closeModal(bulkSheet);
-  bulkSheet.classList.remove("open");
-  bulkCloseTimer = setTimeout(() => {
-    bulkSheet.hidden = true;
-    bulkCloseTimer = null;
-  }, 200);
-  overlay.hidden = true;
-}
-
-/** Yapıştırılan metni çözüp sayaçları ve uyarı listesini tazeler. */
-function renderBulkPreview() {
-  const result = parseLinkList(bulkText.value);
-  const count = result.links.length;
-
-  if (count === 0) {
-    bulkSummary.textContent = bulkText.value.trim()
-      ? "Geçerli bağlantı bulunamadı — http:// , https:// veya magnet: gerekli."
-      : "Henüz bağlantı yok.";
-    bulkSummary.className = "hint";
-  } else {
-    const parts: string[] = [`${count} bağlantı hazır`];
-    if (result.duplicates > 0) parts.push(`${result.duplicates} yinelenen atlandı`);
-    if (result.truncated > 0) parts.push(`${result.truncated} tanesi sınır (${MAX_LINKS}) dışında`);
-    bulkSummary.textContent = parts.join(" · ");
-    bulkSummary.className = "hint ok";
-  }
-
-  bulkAddBtn.disabled = count === 0 || bulkAdding;
-  bulkAddBtn.textContent = count > 0 ? tt`Tümünü ekle (${count})` : t("Tümünü ekle");
-
-  const rejected = result.rejected.slice(0, 20);
-  bulkRejected.hidden = rejected.length === 0;
-  if (rejected.length === 0) {
-    bulkRejected.replaceChildren();
-    return;
-  }
-  const title = document.createElement("b");
-  title.textContent = tt`${result.rejected.length} satır bağlantı değil, atlanacak:`;
-  const fragment = document.createDocumentFragment();
-  fragment.append(title);
-  for (const line of rejected) {
-    const code = document.createElement("code");
-    code.textContent = line;
-    fragment.append(code);
-  }
-  bulkRejected.replaceChildren(fragment);
-}
-
-/** Listeyi sırayla ekler; başarısızları kutuda bırakır ki tekrar denenebilsin. */
-async function addBulk() {
-  if (bulkAdding) return;
-  const result = parseLinkList(bulkText.value);
-  if (result.links.length === 0) return;
-
-  bulkAdding = true;
-  bulkAddBtn.disabled = true;
-  const kind = kindSelect.value;
-  const media = kind === "file" ? false : kind === "media" ? true : undefined;
-  const failed: string[] = [];
-  const total = result.links.length;
-
-  try {
-    for (let index = 0; index < total; index += 1) {
-      const url = result.links[index];
-      bulkAddBtn.textContent = tt`Ekleniyor ${index + 1}/${total}…`;
-      try {
-        await api.add({ url, ...(media === undefined ? {} : { media }), dir: sessionDir ?? undefined });
-      } catch {
-        failed.push(url);
-      }
-    }
-  } finally {
-    bulkAdding = false;
-  }
-
-  const added = total - failed.length;
-  if (failed.length === 0) {
-    bulkText.value = "";
-    renderBulkPreview();
-    closeBulk();
-    toast(tt`${added} bağlantı kuyruğa eklendi`, "success");
-    return;
-  }
-
-  // Kalanları kutuda bırak: kullanıcı düzeltip yeniden deneyebilir.
-  bulkText.value = failed.join("\n");
-  renderBulkPreview();
-  bulkAddBtn.textContent = tt`Kalanları ekle (${failed.length})`;
-  bulkAddBtn.disabled = false;
-  toast(
-    added > 0
-      ? `${added} eklendi, ${failed.length} eklenemedi`
-      : `${failed.length} bağlantı eklenemedi`,
-    "error",
-  );
-}
+initBulk({
+  getKind: () => kindSelect.value,
+  getSessionDir: () => sessionDir,
+  getOpener: () => optionsBtn,
+});
 
 $("#bulk-btn").addEventListener("click", () => {
   setOptionsOpen(false);
   openBulk();
 });
-$("#bulk-close").addEventListener("click", closeBulk);
-$("#bulk-cancel").addEventListener("click", closeBulk);
-bulkAddBtn.addEventListener("click", () => void addBulk());
-bulkText.addEventListener("input", renderBulkPreview);
-bulkText.addEventListener("paste", () => {
-  // Yapıştırma sonrası metni oku (input olayı da gelir, burada garantiye alıyoruz).
-  setTimeout(renderBulkPreview, 0);
-});
+
 
 initInspect({
   getSessionDir: () => sessionDir,
@@ -711,7 +582,7 @@ window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     // Pencereler `closeBulk`/`closeProbe` üzerinden kapanır; ikisi de
     // `closeModal` çağırır (odak açan öğeye döner, `inert` kalkar).
-    if (!bulkSheet.hidden) {
+    if (bulkIsOpen()) {
       closeBulk();
       return;
     }
