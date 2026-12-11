@@ -17,20 +17,19 @@ import {
 } from "./updater";
 import { $ } from "./ui/dom";
 import { toast } from "./ui/toast";
-import { resetRows, scheduleScrollRender, syncRowChecks } from "./ui/list";
+import { scheduleScrollRender, syncRowChecks } from "./ui/list";
 import { renderSelectionBar, runBulk } from "./ui/selection";
-import { closeDetail, detailIsOpen, openDetail } from "./ui/detail";
-import { closeProbe, initInspect, openProbe, probeIsOpen } from "./ui/inspect";
-import { bulkIsOpen, closeBulk, initBulk, openBulk } from "./ui/bulk";
-import { clearQuery, initToolbar, render, visibleDownloads } from "./ui/toolbar";
+import { openDetail } from "./ui/detail";
+import { initInspect, openProbe } from "./ui/inspect";
+import { initBulk } from "./ui/bulk";
+import { initToolbar, render, visibleDownloads } from "./ui/toolbar";
 import { initAddBar, paintTargetDir, pickTargetDir } from "./ui/addbar";
 import { updateCapture } from "./ui/capture";
 import { startClipboardWatch } from "./ui/clipboard";
 import { updateHooks } from "./ui/updatestrip";
+import { initShortcuts } from "./ui/shortcuts";
 import {
-  closeSettings,
   initSettings,
-  openSettings,
   refreshYtdlpStatusText,
   renderInstallProgress,
 } from "./ui/settings";
@@ -43,9 +42,7 @@ const kindSelect = $<HTMLSelectElement>("#kind-select");
 const addBtn = $<HTMLButtonElement>("#add-btn");
 const addHint = $("#add-hint");
 const optionsBtn = $<HTMLButtonElement>("#options-btn");
-const searchInput = $<HTMLInputElement>("#search-input");
 const footerInfo = $("#footer-info");
-const drawer = $<HTMLElement>("#settings-drawer");
 let downloads: Download[] = [];
 let settings: Settings | null = null;
 let info: AppInfo | null = null;
@@ -250,87 +247,13 @@ initSettings({
 });
 
 
-// ---------------------------------------------------------------------------
-// Kısayollar
-// ---------------------------------------------------------------------------
-
-window.addEventListener("keydown", (event) => {
-  const target = event.target as HTMLElement | null;
-  const typing =
-    target instanceof HTMLInputElement ||
-    target instanceof HTMLTextAreaElement ||
-    target?.isContentEditable === true;
-
-  if (event.key === "Escape") {
-    // Pencereler `closeBulk`/`closeProbe` üzerinden kapanır; ikisi de
-    // `closeModal` çağırır (odak açan öğeye döner, `inert` kalkar).
-    if (bulkIsOpen()) {
-      closeBulk();
-      return;
-    }
-    if (probeIsOpen()) {
-      closeProbe();
-      return;
-    }
-    if (detailIsOpen()) {
-      closeDetail();
-      return;
-    }
-    if (!drawer.hidden) closeSettings();
-    if (document.activeElement === searchInput && searchInput.value.length > 0) {
-      searchInput.value = "";
-      clearQuery();
-      resetRows();
-      render();
-    }
-  }
-  // Ctrl+F ya da tek başına "/" → geçmişte arama kutusuna git.
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
-    event.preventDefault();
-    searchInput.focus();
-    searchInput.select();
-    return;
-  }
-  if (event.key === "/" && !typing) {
-    event.preventDefault();
-    searchInput.focus();
-    return;
-  }
-  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-    event.preventDefault();
-    void probeAndOpen();
-  }
-  if ((event.ctrlKey || event.metaKey) && (event.key === "," || event.key === "ö")) {
-    event.preventDefault();
-    void openSettings();
-  }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") {
-    event.preventDefault();
-    urlInput.focus();
-    urlInput.select();
-  }
-  // Ctrl+A (yazı alanında değilken) → görünen tüm kayıtları seç.
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" && !typing) {
-    event.preventDefault();
-    for (const item of visibleDownloads()) selection.add(item.id);
-    syncRowChecks(selection);
-    renderSelectionBar(() => downloads, selection);
-  }  // Toplu içe aktarma: Ctrl+Shift+V (panoda liste varsa pencere hazır gelir).
-  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "v") {
-    event.preventDefault();
-    void (async () => {
-      let text = "";
-      try {
-        text = await navigator.clipboard.readText();
-      } catch {
-        text = "";
-      }
-      openBulk(text);
-    })();
-  }
+initShortcuts({
+  getDownloads: () => downloads,
+  selection,
+  probeAndOpen: () => void probeAndOpen(),
 });
 
-// ---------------------------------------------------------------------------
+
 // Baslat
 // ---------------------------------------------------------------------------
 
