@@ -30,16 +30,17 @@ import { $, escapeAttr, escapeHtml } from "./ui/dom";
 import {
   formatBytes,
   formatDuration,
-  formatEta,
   formatUptime,
   kindLabel,
   shortenUrl,
 } from "./ui/format";
-import { hostOf, STATUS_TEXT } from "./ui/rows";
+import { hostOf } from "./ui/rows";
 import { closeModal, openModal } from "./ui/modal";
 import { toast } from "./ui/toast";
 import { renderList, resetRows, scheduleScrollRender, syncRowChecks } from "./ui/list";
 import { renderSelectionBar, runBulk } from "./ui/selection";
+import { renderFileList, selectedIndexes } from "./ui/filelist";
+import { closeDetail, detailIsOpen, openDetail } from "./ui/detail";
 
 type Filter = "all" | "active" | "queued" | "done" | "failed";
 type Sort = "new" | "old" | "name" | "size" | "status";
@@ -479,86 +480,6 @@ let probeFilesToken = 0;
 
 const probeFilesBox = $<HTMLElement>("#probe-files");
 
-// Sag detay paneli: satira tiklaninca acilir. Dosya secimi yalniz buradadir
-// (eski `#files-sheet` kaldirildi; tek yol).
-const detailPanel = $<HTMLElement>("#detail-panel");
-const detailTitle = $("#detail-title");
-const detailSub = $("#detail-sub");
-const detailMeta = $<HTMLElement>("#detail-meta");
-const detailFilesWrap = $<HTMLElement>("#detail-files-wrap");
-const detailFiles = $<HTMLElement>("#detail-files");
-const detailApply = $<HTMLButtonElement>("#detail-apply");
-let detailId: string | null = null;
-let detailSelection: TorrentFile[] = [];
-let detailCloseTimer: ReturnType<typeof setTimeout> | null = null;
-
-/** Dosya listesini onay kutulariyla cizer; secim degistikce `onChange` cagrilir. */
-function renderFileList(
-  container: HTMLElement,
-  files: TorrentFile[],
-  onChange?: (files: TorrentFile[]) => void,
-): void {
-  /** Basligi secime gore gunceller. */
-  const updateHead = (head: HTMLElement) => {
-    const picked = files.filter((f) => f.included);
-    const total = picked.reduce((sum, f) => sum + f.length, 0);
-    const label = head.querySelector("strong");
-    if (label) label.textContent = tt`${picked.length}/${files.length} dosya`;
-    const amount = head.querySelector(".files-amount");
-    if (amount) {
-      amount.textContent =
-        picked.length === files.length
-          ? `· ${formatBytes(total)} (tümü)`
-          : `· ${formatBytes(total)} seçili`;
-    }
-  };
-
-  const head = document.createElement("div");
-  head.className = "files-head";
-  head.innerHTML = `<strong></strong><span class="files-amount"></span>
-    <span class="files-actions">
-      <button class="ghost" data-files="all" type="button">Tümü</button>
-      <button class="ghost" data-files="none" type="button">Hiçbiri</button>
-    </span>`;
-  container.replaceChildren(head);
-  updateHead(head);
-
-  for (const file of files) {
-    const row = document.createElement("label");
-    row.className = `file-row${file.included ? " on" : ""}`;
-    row.innerHTML = `
-      <input type="checkbox" ${file.included ? "checked" : ""} />
-      <span class="file-name" title="${escapeAttr(file.path)}">${escapeHtml(file.path)}</span>
-      <span class="file-size">${formatBytes(file.length)}</span>`;
-    const box = row.querySelector("input") as HTMLInputElement;
-    box.addEventListener("change", () => {
-      file.included = box.checked;
-      row.classList.toggle("on", box.checked);
-      updateHead(head);
-      onChange?.(files);
-    });
-    container.append(row);
-  }
-
-  head.querySelector<HTMLButtonElement>('[data-files="all"]')?.addEventListener("click", () => {
-    for (const file of files) file.included = true;
-    renderFileList(container, files, onChange);
-    onChange?.(files);
-  });
-  head.querySelector<HTMLButtonElement>('[data-files="none"]')?.addEventListener("click", () => {
-    for (const file of files) file.included = false;
-    renderFileList(container, files, onChange);
-    onChange?.(files);
-  });
-}
-
-/** Secili dosya indeksleri; hepsi seciliyse `undefined` (motor tumunu indirir). */
-function selectedIndexes(files: TorrentFile[]): number[] | undefined {
-  const picked = files.filter((f) => f.included).map((f) => f.index);
-  if (picked.length === 0 || picked.length === files.length) return undefined;
-  return picked;
-}
-
 let probeCloseTimer: ReturnType<typeof setTimeout> | null = null;
 
 function closeProbe() {
@@ -726,112 +647,6 @@ $("#probe-download").addEventListener("click", async () => {
     toast(String(err), "error");
   } finally {
     button.disabled = false;
-  }
-});
-
-/* ---------------- Sag detay paneli ---------------- */
-
-/** Panelde gosterilecek meta satirlari: [anahtar, etiket, deger]. */
-function detailRows(item: Download): Array<[string, string, string]> {
-  const remaining =
-    item.totalBytes && item.speedBps > 0
-      ? Math.max(0, item.totalBytes - item.downloadedBytes) / item.speedBps
-      : 0;
-  const rows: Array<[string, string, string]> = [
-    ["name", t("Ad"), item.filename],
-    ["source", t("Kaynak"), hostOf(item.url)],
-    [
-      "size",
-      t("Boyut"),
-      item.totalBytes
-        ? `${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}`
-        : formatBytes(item.downloadedBytes),
-    ],
-    ["status", t("Durum"), t(STATUS_TEXT[item.status])],
-    [
-      "speed",
-      t("Hız"),
-      item.status === "downloading" && item.speedBps > 0 ? `${formatBytes(item.speedBps)}/s` : "—",
-    ],
-    ["eta", t("Kalan"), remaining > 0 ? formatEta(remaining) : "—"],
-  ];
-  // Tam yolu ve hatayi yalnizca varken goster.
-  rows.push(["path", t("Konum"), item.filePath ?? item.dir]);
-  if (item.error) rows.push(["error", t("Hata"), item.error]);
-  return rows;
-}
-
-function renderDetailMeta(item: Download) {
-  const fragment = document.createDocumentFragment();
-  for (const [key, label, value] of detailRows(item)) {
-    if (!value) continue;
-    const dt = document.createElement("dt");
-    dt.textContent = label;
-    const dd = document.createElement("dd");
-    // Disaridan gelen metin: `textContent` (asla innerHTML).
-    dd.textContent = value;
-    if (key === "name" || key === "path") dd.title = value;
-    fragment.append(dt, dd);
-  }
-  detailMeta.replaceChildren(fragment);
-}
-
-function openDetail(item: Download) {
-  detailId = item.id;
-  detailTitle.textContent = item.filename;
-  detailSub.textContent = hostOf(item.url);
-  renderDetailMeta(item);
-
-  // Dosya secimi yalniz torrent'te ve liste geldiyse.
-  const hasFiles = item.kind === "torrent" && Boolean(item.torrentFiles?.length);
-  detailFilesWrap.hidden = !hasFiles;
-  detailApply.hidden = !hasFiles;
-  if (hasFiles) {
-    detailSelection = item.torrentFiles!.map((f) => ({ ...f }));
-    renderFileList(detailFiles, detailSelection);
-  } else {
-    detailSelection = [];
-    detailFiles.replaceChildren();
-  }
-
-  detailPanel.hidden = false;
-  if (detailCloseTimer) {
-    clearTimeout(detailCloseTimer);
-    detailCloseTimer = null;
-  }
-  requestAnimationFrame(() => detailPanel.classList.add("open"));
-  $("#detail-close").focus();
-}
-
-function closeDetail() {
-  if (detailPanel.hidden) return;
-  detailPanel.classList.remove("open");
-  detailCloseTimer = setTimeout(() => {
-    detailPanel.hidden = true;
-    detailCloseTimer = null;
-  }, 200);
-  detailId = null;
-}
-
-$("#detail-close").addEventListener("click", closeDetail);
-
-detailApply.addEventListener("click", async () => {
-  const id = detailId;
-  if (!id) return;
-  const picked = detailSelection.filter((f) => f.included).map((f) => f.index);
-  if (picked.length === 0) {
-    toast("En az bir dosya seçmelisin", "error");
-    return;
-  }
-  detailApply.disabled = true;
-  try {
-    await api.setTorrentFiles(id, picked);
-    toast(tt`${picked.length} dosya seçildi`, "success");
-    closeDetail();
-  } catch (err) {
-    toast(String(err), "error");
-  } finally {
-    detailApply.disabled = false;
   }
 });
 
@@ -1564,7 +1379,7 @@ window.addEventListener("keydown", (event) => {
       closeProbe();
       return;
     }
-    if (!detailPanel.hidden) {
+    if (detailIsOpen()) {
       closeDetail();
       return;
     }
