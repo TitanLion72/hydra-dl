@@ -26,13 +26,6 @@ import {
   STARTUP_CHECK_DELAY_MS,
   type UpdaterHooks,
 } from "./updater";
-import {
-  buildLayout,
-  clampScroll,
-  visibleRange,
-  VIRTUAL_THRESHOLD,
-  type Layout,
-} from "./virtual";
 import { $, escapeAttr, escapeHtml } from "./ui/dom";
 import {
   formatBytes,
@@ -42,15 +35,10 @@ import {
   kindLabel,
   shortenUrl,
 } from "./ui/format";
-import {
-  createRow,
-  hostOf,
-  STATUS_TEXT,
-  updateRow,
-  type RowRefs,
-} from "./ui/rows";
+import { hostOf, STATUS_TEXT } from "./ui/rows";
 import { closeModal, openModal } from "./ui/modal";
 import { toast } from "./ui/toast";
+import { renderList, resetRows, scheduleScrollRender, syncRowChecks } from "./ui/list";
 
 type Filter = "all" | "active" | "queued" | "done" | "failed";
 type Sort = "new" | "old" | "name" | "size" | "status";
@@ -93,11 +81,7 @@ let sessionDir: string | null = null;
 /** Seçili kayıtlar (toplu işlem için). Kayıt silinirse buradan da düşer. */
 const selection = new Set<string>();
 
-/** Sanal liste: satır yükseklikleri ölçüldükçe burada birikir. */
-const rowHeights = new Map<string, number>();
 const content = document.querySelector<HTMLElement>(".content")!;
-let virtualMode = false;
-let scrollScheduled = false;
 
 /* Satir olusturma/guncelleme ui/rows.ts icinde (davranis ayni). */
 
@@ -145,8 +129,6 @@ function matches(item: Download): boolean {
   }
 }
 
-const rows = new Map<string, RowRefs>();
-
 /** Sıralama tercihi; eşitlikte eski kayıt üstte kalsın diye createdAt ikinci anahtar. */
 function sortDownloads(items: Download[]): Download[] {
   const copy = [...items];
@@ -181,110 +163,6 @@ function sortDownloads(items: Download[]): Download[] {
 // ---------------------------------------------------------------------------
 // Liste çizimi — sanal pencere (>150 kayıt) + toplu seçim
 // ---------------------------------------------------------------------------
-
-/** Bir satırın üst kenarını mutlak konumla belirler (sanal mod). */
-function positionRow(refs: RowRefs, top: number) {
-  refs.root.style.transform = `translateY(${top}px)`;
-}
-
-/** Sanal modda inline stilleri kurar/temizler. */
-function setVirtualMode(enabled: boolean) {
-  if (enabled === virtualMode) return;
-  virtualMode = enabled;
-  // Mod değişince satırlar yeniden kurulur: eski inline stiller karışmasın.
-  resetRows();
-  list.classList.toggle("virtual", enabled);
-  list.style.height = "";
-}
-
-/**
- * Görünen kayıtları çizer.
- *
- * 150 kayda kadar hepsi DOM'da (basit, animasyonlu akış). Üstünde yalnız
- * görünen pencere + overscan çizilir; kaydırma `requestAnimationFrame` ile
- * yeniden pencerelenir. Yükseklikler ölçülüp önbelleğe yazılır.
- */
-function renderList(visible: Download[]) {
-  const useVirtual = visible.length >= VIRTUAL_THRESHOLD;
-  setVirtualMode(useVirtual);
-
-  const ids = visible.map((item) => item.id);
-  let layout: Layout | null = null;
-  if (useVirtual) {
-    layout = buildLayout(ids, (id) => rowHeights.get(id));
-    // Liste kısaldıysa kaydırma boşluğa düşmesin.
-    const maxScroll = clampScroll(content.scrollTop, layout.total, content.clientHeight);
-    if (Math.abs(maxScroll - content.scrollTop) > 1) content.scrollTop = maxScroll;
-  }
-
-  const range = layout
-    ? visibleRange(layout, content.scrollTop, content.clientHeight)
-    : { start: 0, end: visible.length };
-  const needed = new Set(ids.slice(range.start, range.end));
-
-  // Filtre/sıralama dışında kalanları da, pencereden çıkanları da at.
-  for (const [id, refs] of rows) {
-    if (!needed.has(id)) {
-      refs.root.remove();
-      rows.delete(id);
-    }
-  }
-
-  for (let index = range.start; index < range.end; index += 1) {
-    const item = visible[index];
-    let refs = rows.get(item.id);
-    if (!refs) {
-      refs = createRow(item, selection);
-      rows.set(item.id, refs);
-      refs.pick.checked = selection.has(item.id);
-      refs.root.classList.toggle("selected", selection.has(item.id));
-    } else {
-      updateRow(refs, item, selection);
-    }
-    if (layout) {
-      if (refs.root.parentElement !== list) list.append(refs.root);
-      positionRow(refs, layout.offsets[index]);
-    } else {
-      const current = list.children[index];
-      if (current !== refs.root) list.insertBefore(refs.root, current ?? null);
-    }
-  }
-
-  if (!layout) return;
-
-  list.style.height = `${layout.total}px`;
-
-  // Ölçülen yükseklik tahminden farklıysa konumları bir kez düzelt.
-  let changed = false;
-  for (let index = range.start; index < range.end; index += 1) {
-    const id = ids[index];
-    const refs = rows.get(id);
-    if (!refs) continue;
-    const measured = refs.root.offsetHeight;
-    if (measured > 0 && Math.abs((rowHeights.get(id) ?? -1) - measured) > 0.5) {
-      rowHeights.set(id, measured);
-      changed = true;
-    }
-  }
-  if (changed) {
-    const corrected = buildLayout(ids, (id) => rowHeights.get(id));
-    list.style.height = `${corrected.total}px`;
-    for (let index = range.start; index < range.end; index += 1) {
-      const refs = rows.get(ids[index]);
-      if (refs) positionRow(refs, corrected.offsets[index]);
-    }
-  }
-}
-
-/** Kaydırma sırasında pencereyi tazele (kare başına en fazla bir kez). */
-function scheduleScrollRender() {
-  if (!virtualMode || scrollScheduled) return;
-  scrollScheduled = true;
-  requestAnimationFrame(() => {
-    scrollScheduled = false;
-    if (virtualMode) renderList(sortDownloads(downloads.filter(matches)));
-  });
-}
 
 const selectbar = $<HTMLElement>("#selectbar");
 const selectCount = $("#select-count");
@@ -381,7 +259,7 @@ async function runBulk(action: "pause" | "resume" | "cancel" | "remove") {
 
 function render() {
   const visible = sortDownloads(downloads.filter(matches));
-  renderList(visible);
+  renderList(visible, selection);
 
   empty.hidden = visible.length > 0;
   if (visible.length === 0 && downloads.length > 0) {
@@ -1144,10 +1022,6 @@ list.addEventListener("click", async (event) => {
   }
 });
 
-function resetRows() {
-  for (const refs of rows.values()) refs.root.remove();
-  rows.clear();
-}
 
 selectbar.addEventListener("click", (event) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-bulk]");
@@ -1155,7 +1029,7 @@ selectbar.addEventListener("click", (event) => {
   const action = button.dataset.bulk;
   if (action === "clear") {
     selection.clear();
-    for (const refs of rows.values()) refs.pick.checked = false;
+    syncRowChecks(selection);
     renderSelectionBar();
     return;
   }
@@ -1164,8 +1038,8 @@ selectbar.addEventListener("click", (event) => {
   }
 });
 
-content.addEventListener("scroll", scheduleScrollRender, { passive: true });
-window.addEventListener("resize", scheduleScrollRender);
+content.addEventListener("scroll", () => scheduleScrollRender(() => sortDownloads(downloads.filter(matches)), selection), { passive: true });
+window.addEventListener("resize", () => scheduleScrollRender(() => sortDownloads(downloads.filter(matches)), selection));
 
 filters.addEventListener("click", (event) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-filter]");
@@ -1821,7 +1695,7 @@ window.addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" && !typing) {
     event.preventDefault();
     for (const item of sortDownloads(downloads.filter(matches))) selection.add(item.id);
-    for (const [id, refs] of rows) refs.pick.checked = selection.has(id);
+    syncRowChecks(selection);
     renderSelectionBar();
   }  // Toplu içe aktarma: Ctrl+Shift+V (panoda liste varsa pencere hazır gelir).
   if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "v") {
