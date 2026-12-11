@@ -1,6 +1,5 @@
 import "./styles.css";
 import "./sheet.css";
-import { open } from "@tauri-apps/plugin-dialog";
 import {
   api,
   onDownloads,
@@ -10,7 +9,6 @@ import {
   type Download,
   type Settings,
 } from "./api";
-import { parseLinkList } from "./links";
 import { pickClipboardLink, shouldFillLink } from "./clipboard-watch";
 import { localizeDom, setLanguage, t, tt } from "./i18n";
 import {
@@ -26,9 +24,10 @@ import { toast } from "./ui/toast";
 import { resetRows, scheduleScrollRender, syncRowChecks } from "./ui/list";
 import { renderSelectionBar, runBulk } from "./ui/selection";
 import { closeDetail, detailIsOpen, openDetail } from "./ui/detail";
-import { closeProbe, initInspect, openProbe, probeIsOpen, syncProbeDir } from "./ui/inspect";
+import { closeProbe, initInspect, openProbe, probeIsOpen } from "./ui/inspect";
 import { bulkIsOpen, closeBulk, initBulk, openBulk } from "./ui/bulk";
 import { clearQuery, initToolbar, render, visibleDownloads } from "./ui/toolbar";
+import { initAddBar, paintTargetDir, pickTargetDir } from "./ui/addbar";
 import {
   closeSettings,
   initSettings,
@@ -42,13 +41,9 @@ import {
 const list = $<HTMLUListElement>("#list");
 const urlInput = $<HTMLInputElement>("#url-input");
 const kindSelect = $<HTMLSelectElement>("#kind-select");
-const addForm = $<HTMLFormElement>("#add-form");
 const addBtn = $<HTMLButtonElement>("#add-btn");
 const addHint = $("#add-hint");
-const targetDirBtn = $<HTMLButtonElement>("#target-dir-btn");
-const targetDirLabel = $<HTMLInputElement>("#target-dir-label");
 const optionsBtn = $<HTMLButtonElement>("#options-btn");
-const optionsPop = $<HTMLElement>("#options-pop");
 const searchInput = $<HTMLInputElement>("#search-input");
 const capturePill = $<HTMLButtonElement>("#capture-pill");
 const captureDot = $("#capture-dot");
@@ -59,7 +54,6 @@ const drawer = $<HTMLElement>("#settings-drawer");
 let downloads: Download[] = [];
 let settings: Settings | null = null;
 let info: AppInfo | null = null;
-let adding = false;
 let probing = false;
 /** Ekleme çubuğunda seçilen hedef klasör; boşsa ayarlardaki indirme klasörü. */
 let sessionDir: string | null = null;
@@ -78,108 +72,20 @@ initToolbar({
 });
 
 
-/** Seçilen klasörü gösterir; seçim yoksa varsayılan indirme klasörü yazılır. */
-function paintTargetDir() {
-  const fallback = settings?.downloadDir ?? info?.downloadDir ?? "";
-  const shown = sessionDir ?? fallback;
-  // Alan artık gerçek bir değer gösterir (salt-okunur): yalan söylemez.
-  targetDirLabel.value = shown;
-  targetDirLabel.title = shown || t("Varsayılan indirme klasörü");
-  // Seçenekler düğmesi, varsayılandan farklı bir klasör seçiliyse bunu belli eder.
-  const custom = Boolean(sessionDir) && sessionDir !== fallback;
-  $("#options-label").textContent = custom
-    ? (sessionDir!.split(/[\\/]/).filter(Boolean).pop() || t("Seçenekler"))
-    : t("Seçenekler");
-  optionsBtn.classList.toggle("has-value", custom);
-  $("#target-dir-reset").hidden = !custom;
-}
-
-/**
- * Klasör seçtirir; iptal edilirse (`open()` null) mevcut seçim **korunur**.
- * Seçim yapıldıysa `true` döner.
- */
-async function pickTargetDir(): Promise<boolean> {
-  try {
-    const picked = await open({
-      directory: true,
-      multiple: false,
-      title: t("İndirme klasörü seç"),
-    });
-    if (typeof picked === "string" && picked.trim()) {
-      sessionDir = picked;
-      paintTargetDir();
-      // İnceleme paneli açıksa alanı anında tazele (alan yalan söylemesin).
-      syncProbeDir(sessionDir);
-      return true;
-    }
-  } catch {
-    toast("Klasör seçilemedi", "error");
-  }
-  return false;
-}
-
-/* ---- Seçenekler açılır menüsü (tür + klasör + toplu) ---- */
-
-function setOptionsOpen(open: boolean) {
-  optionsPop.hidden = !open;
-  optionsBtn.setAttribute("aria-expanded", open ? "true" : "false");
-}
-
-optionsBtn.addEventListener("click", (event) => {
-  event.stopPropagation();
-  setOptionsOpen(optionsPop.hidden);
+initAddBar({
+  getSessionDir: () => sessionDir,
+  setSessionDir: (dir) => {
+    sessionDir = dir;
+  },
+  getFallbackDir: () => settings?.downloadDir ?? info?.downloadDir ?? "",
 });
 
-// Disari tiklamak menuyu kapatir; menunun kendisi kapatmaz.
-document.addEventListener("click", (event) => {
-  if (optionsPop.hidden) return;
-  const target = event.target as Node;
-  if (!optionsPop.contains(target) && !optionsBtn.contains(target)) setOptionsOpen(false);
-});
-
-targetDirBtn.addEventListener("click", () => void pickTargetDir());
-$("#target-dir-reset").addEventListener("click", () => {
-  sessionDir = null;
-  paintTargetDir();
-  syncProbeDir(settings?.downloadDir ?? info?.downloadDir ?? "");
-});
-paintTargetDir();
-
-async function addFromForm() {
-  const url = urlInput.value.trim();
-  if (!url || adding) return;
-  adding = true;
-  addBtn.disabled = true;
-  addBtn.classList.add("busy");
-  const kind = kindSelect.value;
-  try {
-    const media = kind === "file" ? false : kind === "media" ? true : undefined;
-    // Kisa yoldan ekleme: kullanici format secmezse en iyi kaliteyle iner.
-    // Panel istenirse "Seçenekler" düğmesi probe akışını açar.
-    await api.add({ url, ...(media === undefined ? {} : { media }), dir: sessionDir ?? undefined });
-    urlInput.value = "";
-    toast("Kuyruğa eklendi", "success");
-  } catch (err) {
-    toast(String(err), "error");
-  } finally {
-    adding = false;
-    addBtn.disabled = false;
-    addBtn.classList.remove("busy");
-    urlInput.focus();
-  }
-}
 
 initBulk({
   getKind: () => kindSelect.value,
   getSessionDir: () => sessionDir,
   getOpener: () => optionsBtn,
 });
-
-$("#bulk-btn").addEventListener("click", () => {
-  setOptionsOpen(false);
-  openBulk();
-});
-
 
 initInspect({
   getSessionDir: () => sessionDir,
@@ -209,11 +115,6 @@ async function probeAndOpen() {
     addBtn.classList.remove("busy");
   }
 }
-
-addForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  void addFromForm();
-});
 
 $("#probe-btn").addEventListener("click", () => void probeAndOpen());
 
@@ -307,27 +208,6 @@ selectbar.addEventListener("click", (event) => {
 
 content.addEventListener("scroll", () => scheduleScrollRender(visibleDownloads, selection), { passive: true });
 window.addEventListener("resize", () => scheduleScrollRender(visibleDownloads, selection));
-
-$("#paste-btn").addEventListener("click", async () => {
-  try {
-    const text = await navigator.clipboard.readText();
-    if (!text.trim()) {
-      urlInput.focus();
-      return;
-    }
-    // Panoda birden çok bağlantı varsa toplu pencereyi aç (tek tık = liste hazır).
-    const parsed = parseLinkList(text);
-    if (parsed.links.length > 1) {
-      openBulk(text);
-      return;
-    }
-    urlInput.value = text.trim();
-    urlInput.focus();
-  } catch {
-    urlInput.focus();
-    toast("Panoya erişilemedi — Ctrl+V ile yapıştır", "info");
-  }
-});
 
 function captureText(state: { enabled: boolean; running: boolean; url: string | null }): string {
   if (!state.enabled) return "yakalama kapalı";
