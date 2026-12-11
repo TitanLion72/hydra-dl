@@ -9,10 +9,7 @@ import {
   type AppInfo,
   type Download,
   type InstallProgress,
-  type ProbeResult,
   type Settings,
-  type TorrentFile,
-  type TorrentListing,
   type YtdlpUpdateCheck,
 } from "./api";
 import { MAX_LINKS, parseLinkList } from "./links";
@@ -26,21 +23,17 @@ import {
   STARTUP_CHECK_DELAY_MS,
   type UpdaterHooks,
 } from "./updater";
-import { $, escapeAttr, escapeHtml } from "./ui/dom";
+import { $ } from "./ui/dom";
 import {
   formatBytes,
-  formatDuration,
   formatUptime,
-  kindLabel,
-  shortenUrl,
 } from "./ui/format";
-import { hostOf } from "./ui/rows";
 import { closeModal, openModal } from "./ui/modal";
 import { toast } from "./ui/toast";
 import { renderList, resetRows, scheduleScrollRender, syncRowChecks } from "./ui/list";
 import { renderSelectionBar, runBulk } from "./ui/selection";
-import { renderFileList, selectedIndexes } from "./ui/filelist";
 import { closeDetail, detailIsOpen, openDetail } from "./ui/detail";
+import { closeProbe, initInspect, openProbe, probeIsOpen, syncProbeDir } from "./ui/inspect";
 
 type Filter = "all" | "active" | "queued" | "done" | "failed";
 type Sort = "new" | "old" | "name" | "size" | "status";
@@ -77,6 +70,7 @@ let sort: Sort = readSort();
 let settings: Settings | null = null;
 let info: AppInfo | null = null;
 let adding = false;
+let probing = false;
 /** Ekleme çubuğunda seçilen hedef klasör; boşsa ayarlardaki indirme klasörü. */
 let sessionDir: string | null = null;
 
@@ -257,7 +251,7 @@ async function pickTargetDir(): Promise<boolean> {
       sessionDir = picked;
       paintTargetDir();
       // İnceleme paneli açıksa alanı anında tazele (alan yalan söylemesin).
-      if (probeState) probeDir.value = sessionDir;
+      syncProbeDir(sessionDir);
       return true;
     }
   } catch {
@@ -289,7 +283,7 @@ targetDirBtn.addEventListener("click", () => void pickTargetDir());
 $("#target-dir-reset").addEventListener("click", () => {
   sessionDir = null;
   paintTargetDir();
-  if (probeState) probeDir.value = settings?.downloadDir ?? info?.downloadDir ?? "";
+  syncProbeDir(settings?.downloadDir ?? info?.downloadDir ?? "");
 });
 paintTargetDir();
 
@@ -457,197 +451,13 @@ bulkText.addEventListener("paste", () => {
   setTimeout(renderBulkPreview, 0);
 });
 
-// ---------------------------------------------------------------------------
-// İnceleme paneli (format / kalite seçimi)
-// ---------------------------------------------------------------------------
-
-
-const probeSheet = $<HTMLElement>("#probe-sheet");
-const probeTitle = $("#probe-title");
-const probeSub = $("#probe-sub");
-const probeSummary = $("#probe-summary");
-const probeFormats = $("#probe-formats");
-const probeExtra = $("#probe-extra");
-const probeFilename = $<HTMLInputElement>("#probe-filename");
-const probeDir = $<HTMLInputElement>("#probe-dir");
-
-let probeState: ProbeResult | null = null;
-let probeSelected: string | null = null;
-let probing = false;
-/** Probe edilen torrent'in dosya listesi ve secimi. */
-let probeFiles: TorrentFile[] | null = null;
-let probeFilesToken = 0;
-
-const probeFilesBox = $<HTMLElement>("#probe-files");
-
-let probeCloseTimer: ReturnType<typeof setTimeout> | null = null;
-
-function closeProbe() {
-  closeModal(probeSheet);
-  probeSheet.classList.remove("open");
-  probeCloseTimer = setTimeout(() => {
-    probeSheet.hidden = true;
-    probeCloseTimer = null;
-  }, 200);
-  overlay.hidden = true;
-}
-
-function openProbe(result: ProbeResult, opener: HTMLElement | null = null) {
-  probeState = result;
-  probeSelected = result.formats[0]?.id ?? null;
-  probeTitle.textContent = result.title || t("İndirme seçenekleri");
-  probeSub.textContent = hostOf(result.finalUrl || result.url);
-  probeFilename.value = result.filename ?? "";
-  probeDir.value = sessionDir ?? settings?.downloadDir ?? info?.downloadDir ?? "";
-
-  const bits: string[] = [];
-  if (result.size) bits.push(formatBytes(result.size));
-  if (result.kind) bits.push(kindLabel(result.kind));
-  if (result.resumable) bits.push("devam ettirilebilir");
-  if (result.durationSecs) bits.push(formatDuration(result.durationSecs));
-  probeSummary.textContent = bits.join(" · ");
-  probeSummary.hidden = bits.length === 0;
-
-  const rows: string[] = [];
-  for (const format of result.formats) {
-    const checked = format.id === probeSelected ? "checked" : "";
-    rows.push(
-      `<label class="format-row${checked ? " selected" : ""}">
-        <input type="radio" name="probe-format" value="${escapeAttr(format.id)}" ${checked} />
-        <span class="format-label">${escapeHtml(format.label)}</span>
-        ${format.note ? `<span class="format-note">${escapeHtml(format.note)}</span>` : ""}
-      </label>`,
-    );
-  }
-  if (rows.length === 0) {
-    rows.push(
-      `<p class="hint">${
-        result.kind === "torrent"
-          ? "Torrent tek parça olarak iner; hangi dosyaların ineceğini aşağıdan seçersin."
-          : "Bu bağlantı için kalite listesi yok; dosya olduğu gibi indirilecek."
-      }</p>`,
-    );
-  }
-  probeFormats.innerHTML = rows.join("");
-
-  const extra: string[] = [];
-  if (result.candidates.length > 1) {
-    extra.push(
-      `<details class="candidates"><summary>Diğer kaynaklar (${result.candidates.length})</summary>${result.candidates
-        .map(
-          (candidate) =>
-            `<div class="candidate"><span>${escapeHtml(candidate.label)}</span><code title="${escapeAttr(candidate.url)}">${escapeHtml(shortenUrl(candidate.url))}</code></div>`,
-        )
-        .join("")}</details>`,
-    );
-  }
-  for (const warning of result.warnings) {
-    extra.push(`<p class="hint warn">${escapeHtml(warning)}</p>`);
-  }
-  if (result.needsYtdlp) {
-    extra.push(`<p class="hint">Kalite listesi yt-dlp'den alındı.</p>`);
-  }
-  probeExtra.innerHTML = extra.join("");
-
-  // Torrent: dosya listesi ve secim (arka planda getirilir).
-  probeFiles = null;
-  const token = ++probeFilesToken;
-  if (result.kind === "torrent") {
-    probeFilesBox.hidden = false;
-    probeFilesBox.innerHTML = `<p class="hint">${escapeHtml(t("Torrent dosyaları okunuyor… (magnet ise peer beklenir)"))}</p>`;
-    void loadTorrentFiles(result.url, token);
-  } else {
-    probeFilesBox.hidden = true;
-    probeFilesBox.replaceChildren();
-  }
-
-  probeSheet.hidden = false;
-  overlay.hidden = false;
-  if (probeCloseTimer) {
-    clearTimeout(probeCloseTimer);
-    probeCloseTimer = null;
-  }
-  requestAnimationFrame(() => probeSheet.classList.add("open"));
-  openModal(probeSheet, opener);
-}
-
-/** Probe penceresi icin torrent dosya listesini getirir. */
-async function loadTorrentFiles(source: string, token: number) {
-  try {
-    const listing: TorrentListing = await api.listTorrentFiles(source);
-    if (token !== probeFilesToken) return;
-    probeFiles = listing.files;
-    if (listing.files.length === 0) {
-      probeFilesBox.hidden = true;
-      return;
-    }
-    if (probeState?.kind === "torrent") {
-      const newTotal = listing.files.reduce((sum, f) => sum + f.length, 0);
-      const bits: string[] = [];
-      if (newTotal) bits.push(formatBytes(newTotal));
-      bits.push(`${listing.files.length} dosya`);
-      bits.push("torrent");
-      if (probeState.resumable) bits.push("devam ettirilebilir");
-      probeSummary.textContent = bits.join(" · ");
-      probeSummary.hidden = false;
-      if (listing.name) probeTitle.textContent = listing.name;
-      if (!probeFilename.value.trim()) probeFilename.value = listing.name;
-    }
-    renderFileList(probeFilesBox, listing.files);
-  } catch (err) {
-    if (token !== probeFilesToken) return;
-    probeFilesBox.hidden = false;
-    probeFilesBox.innerHTML = `<p class="hint warn">${escapeHtml(tt`Dosya listesi alınamadı: ${String(err)}`)}</p>`;
-  }
-}
-
-probeFormats.addEventListener("change", (event) => {
-  const input = event.target as HTMLInputElement;
-  if (input.name !== "probe-format") return;
-  probeSelected = input.value;
-  for (const row of probeFormats.querySelectorAll(".format-row")) {
-    row.classList.toggle("selected", row.contains(input));
-  }
-});
-
-$("#probe-close").addEventListener("click", closeProbe);
-$("#probe-cancel").addEventListener("click", closeProbe);
-$("#probe-dir-change").addEventListener("click", () => void pickTargetDir());
-
-$("#probe-download").addEventListener("click", async () => {
-  if (!probeState) return;
-  const button = $<HTMLButtonElement>("#probe-download");
-  button.disabled = true;
-  try {
-    const format = probeSelected;
-    const files = probeFiles ? selectedIndexes(probeFiles) : undefined;
-    if (probeFiles && probeFiles.every((f) => !f.included)) {
-      toast("En az bir dosya seçmelisin", "error");
-      return;
-    }
-    await api.add({
-      url: probeState.url,
-      filename: probeFilename.value.trim() || undefined,
-      // HLS/DASH kendi motorumuzla indirilir: en iyi varyantı motor seçer,
-      // bu yüzden `media`/`format` gönderilmez (yt-dlp yoluna sapmasın).
-      media: probeState.kind === "media" ? true : undefined,
-      format:
-        probeState.kind === "hls" || probeState.kind === "dash"
-          ? undefined
-          : format && format !== "direct"
-            ? format
-            : undefined,
-      files,
-      dir: sessionDir ?? undefined,
-    });
-    toast(files ? tt`${files.length} dosya indirilecek` : t("Kuyruğa eklendi"), "success");
-    closeProbe();
+initInspect({
+  getSessionDir: () => sessionDir,
+  getFallbackDir: () => settings?.downloadDir ?? info?.downloadDir ?? "",
+  clearUrl: () => {
     urlInput.value = "";
-  } catch (err) {
-    toast(String(err), "error");
-  } finally {
-    button.disabled = false;
-  }
+  },
+  pickDir: () => pickTargetDir(),
 });
 
 async function probeAndOpen() {
@@ -1375,7 +1185,7 @@ window.addEventListener("keydown", (event) => {
       closeBulk();
       return;
     }
-    if (!probeSheet.hidden) {
+    if (probeIsOpen()) {
       closeProbe();
       return;
     }
