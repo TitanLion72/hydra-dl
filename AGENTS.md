@@ -27,8 +27,8 @@ node tools/nsis-sign.mjs --check                      # kod imzalama hazır mı?
 node tools/net-capture-check.mjs                     # eklenti ağ yakalama
 ```
 
-**Bitiş tanımı:** `cargo test` + `clippy -D warnings` + `fmt --check` + `npm run build` +
-`test:security` + `test:i18n` + `test:updater` + `ui-harness` yeşil; ağ/indirmeye dokunduysan
+**Bitiş tanımı:** `node tools/gate.mjs` yeşil (fmt + clippy + cargo test + build +
+security + i18n + birim testler + harness'lar tek komut); ağ/indirmeye dokunduysan
 `tools/e2e.mjs` de. Biri kırmızıysa iş bitmedi.
 
 ## Mimari (tek cümlede her dosya)
