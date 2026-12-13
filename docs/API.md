@@ -82,8 +82,47 @@ Gövde: `{ "url": "...", "media": true|false|null }`
   gönderilir; medya indirmelerinde yt-dlp'ye `--add-header "Cookie: …"` + `--referer` gider.
 - Değer tarayıcı eklentisinden gelir (`cookies` izni). Alan yoksa indirme çerezsiz sürer.
 - **Güvenlik:** CR/LF/NUL içeren veya 8 KB'tan uzun değer reddedilir (başlık enjeksiyonu).
-  Çerez `downloads.json` içinde saklanır (duraklat/devam için gerekli) ve `/downloads`
-  yanıtında döner — API token korumalıdır, paylaşmayın.
+  Çerez indirme süresince bellekte tutulur; kalıcı kayda yazılmaz ve `/downloads`
+  yanıtında **dönmez** (uygulama yeniden açılınca oturum çerezi kaybolur).
+
+### İndirme başına seçenekler
+
+`/add` gövdesine aşağıdaki **opsiyonel** alanlar eklenebilir. Alan yoksa veya
+`null` ise küresel ayar (`Settings`) geçerlidir; dolu değer **yalnız bu
+indirmeyi** etkiler, küresel ayarı değiştirmez.
+
+| Alan | Tip | Anlamı |
+|---|---|---|
+| `speedLimitKbps` | sayı | Bu indirme için hız limiti (KB/s). `0` = sınırsız (küresel limiti de ezer). Aralık: `0..=10_000_000`; dışı `400`. |
+| `connections` | sayı | Parçalı indirmede eşzamanlı bağlantı sayısı. Aralık: `1..=16`; dışı `400`. |
+| `startPaused` | bool | `true` ise kayıt **duraklatılmış** başlar, kuyruğa girmez (varsayılan `false`). |
+| `notBefore` | metin | RFC 3339 zamanından önce indirme **başlamaz** (kayıt `Queued` kalır, zaman gelince kendiliğinden başlar). Bozuk biçim `400`. |
+| `headers` | nesne | Ek HTTP başlıkları (`{"User-Agent": "...", "X-Özel": "..."}`). CR/LF/NUL içeren ad/değer veya 8 KB'tan uzun değer `400`. GET sorgusuyla gönderilemez, yalnız POST gövdesi. |
+| `proxyUrl` | metin | Bu indirme için proxy (küresel `proxyUrl`'i ezer). Boş metin (`""`) = bu indirmede proxy yok. Şema `http/https/socks5/socks5h`; geçersizse `400`. P2P (torrent) trafiği etkilenmez. |
+
+Örnek:
+
+```json
+{ "url": "https://ornek.com/buyuk.iso", "speedLimitKbps": 512, "connections": 4,
+  "notBefore": "2026-12-14T02:00:00+03:00", "headers": { "User-Agent": "HydraDL-Test/1.0" } }
+```
+
+Kurallar:
+
+- `GET /add` sorgusunda aynı alanlar (`speedLimitKbps=512&connections=4&startPaused=true&notBefore=...&proxyUrl=...`)
+  kullanılabilir; sayısal alan çözülemezse `400`. `headers` yalnız POST gövdesindedir.
+- Başlık önceliği: ayrı `cookie`/`referer` alanları, `headers` içindeki aynı adlı
+  başlığı **ezer**. `Range`/`Host` gibi motor başlıkları `headers` ile ezilemez.
+- Başlıklar HTTP indirmesine, HLS/DASH segment isteklerine ve yt-dlp'ye
+  (`--add-header`) uygulanır. Uygulama yeniden açılınca duraklatılmış indirme
+  kaldığı yerden aynı başlıklarla sürer; ancak başlıklar `/downloads`
+  yanıtında **dönmez** (çerezle aynı kural — içinde sır olabilir).
+- `/downloads` yanıtında bu indirmeye özel değerler görünür: `speedLimitKbps`
+  (`null` = küresel ayar) ve `notBefore` (`null` yoksa). `connections` alanı
+  zaten vardır ve bu indirmede kullanılan bağlantı sayısını taşır.
+- `startPaused` ve `notBefore` tür fark etmez (dosya/medya/torrent). Torrent'te
+  `startPaused` motoru da duraklatılmış başlatır.
+- Eski istemciler etkilenmez: alanlar yoksa davranış v1 sözleşmesindeki gibidir.
 
 ## Kontrol
 
