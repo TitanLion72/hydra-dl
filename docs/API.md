@@ -60,7 +60,7 @@ Gövde: `{ "url": "...", "media": true|false|null }`
 - `formats` boş olabilir (düz dosya). `needsYtdlp` true ise kalite listesi yt-dlp'den gelir.
 - `candidates`: sayfadan çıkarılan gerçek indirme kaynakları (reklam/ara sayfa atlanmış).
 - **HLS (`kind: "hls"`)**: indirilen playlist master ise `formats`, varyantlardan üretilir — `id` varyantın mutlak adresi, `label` örn. `"1080p · 5,0 Mbps"`, `ext: "m3u8"`, `height` varsa dolu. Sıra en yüksek `BANDWIDTH`'ten düşüğe; arayüz ilkini seçili gösterir. Medya playlist'i (master değil) ise `formats` boştur.
-- **DASH (`kind: "dash"`)**: temsil (representation) seçimi henüz yok; `formats` tek yapay kayıt (`id: "dash"`) taşır ve indirici MPD içinden en iyi video (+ ses) akışını otomatik seçer. Temsilin bağımsız adresi olmadığından (`SegmentTemplate` şablonları `Representation` kimliğiyle genişletilir) seçim, `format` alanına yeni bir kimlik şeması gerektirir — ayrı iştir.
+- **DASH (`kind: "dash"`)**: indirilen MPD çözülebiliyorsa `formats`, video temsillerinden üretilir — `id` şeması `dash:{adaptationIndex}/{representationId}` (temsil kimliği öbeği içinde benzersiz olduğundan indeksle birlikte taşınır), `label` örn. `"1080p · 3,0 Mbps · AVC"`, `ext: "mpd"`, `height` varsa dolu, `filesize` yok. Sıra en yüksek banttan düşüğe; arayüz ilkini seçili gösterir. MPD çözülemezse (DRM/bozuk/temsilsiz) eski tek yapay kayıt (`id: "dash"`, yt-dlp yolu) geri döner.
 
 ## Ekleme
 
@@ -72,7 +72,7 @@ Gövde: `{ "url": "...", "media": true|false|null }`
 
 `format` verilirse yt-dlp `-f <format>` ile indirilir. `media` verilmezse otomatik algılanır.
 
-HLS'te özel durum: `url` bir `.m3u8` master playlist'i ve `format` mutlak `http(s)` varyant adresi ise indirici o varyantı doğrudan indirir (master'dan otomatik seçim atlanır; kayıt `format`ı sakladığından devam/resume aynı varyantla sürer). `format` adres değilse HLS yolunda yoksayılır ve en yüksek bant genişlikli varyant otomatik seçilir. DASH'te `format` şimdilik kullanılmaz, seçim otomatiktir. `format` göndermeyen istemci her iki durumda da eski davranışı görür.
+HLS'te özel durum: `url` bir `.m3u8` master playlist'i ve `format` mutlak `http(s)` varyant adresi ise indirici o varyantı doğrudan indirir (master'dan otomatik seçim atlanır; kayıt `format`ı sakladığından devam/resume aynı varyantla sürer). `format` adres değilse HLS yolunda yoksayılır ve en yüksek bant genişlikli varyant otomatik seçilir. DASH'te özel durum aynı desendedir: `url` bir `.mpd` ve `format` `dash:` şemalı (`dash:{adaptationIndex}/{representationId}`) bir temsil kimliği ise indirici o video temsilini indirir, ses en iyi bantla otomatik eşleşir (seçim yoksa ya da bozuk/uyumsuzsa en yüksek bantlı video otomatik seçilir). `format` göndermeyen istemci her durumda eski davranışı görür.
 
 ### Çerez / oturum (giriş isteyen siteler)
 

@@ -38,6 +38,10 @@ pub struct DashSegment {
 pub struct DashTrack {
     pub kind: TrackKind,
     pub id: String,
+    /// Belgedeki AdaptationSet sırası (tüm Period'lar boyunca sayılır).
+    /// Representation kimliği yalnız kendi AdaptationSet'i içinde
+    /// benzersiz olabildiği için seçim kimliği bu indeksle birlikte yaşar.
+    pub adaptation_index: usize,
     pub bandwidth: u64,
     pub codecs: Option<String>,
     pub width: Option<u64>,
@@ -524,6 +528,7 @@ pub fn parse_mpd(xml: &str, mpd_url: &str) -> Result<DashManifest, String> {
         resolve(mpd_url, mpd_base.as_deref().unwrap_or("")).unwrap_or_else(|| mpd_url.to_string());
 
     let mut tracks = Vec::new();
+    let mut adaptation_index = 0usize;
     for period in &periods {
         let period_root = period
             .base_url
@@ -533,6 +538,8 @@ pub fn parse_mpd(xml: &str, mpd_url: &str) -> Result<DashManifest, String> {
         let period_duration = period.duration_secs.or(mpd_duration);
 
         for adaptation in &period.adaptations {
+            let current_adaptation_index = adaptation_index;
+            adaptation_index += 1;
             let adaptation_root = adaptation
                 .base_url
                 .as_deref()
@@ -579,6 +586,7 @@ pub fn parse_mpd(xml: &str, mpd_url: &str) -> Result<DashManifest, String> {
                 tracks.push(DashTrack {
                     kind,
                     id: representation.id.clone(),
+                    adaptation_index: current_adaptation_index,
                     bandwidth: representation.bandwidth,
                     codecs: representation.codecs.clone(),
                     width: representation.width,
@@ -723,8 +731,69 @@ fn build_segments(
     ))
 }
 
-/// En iyi video ve ses akışını seçer (en yüksek bant genişliği).
-pub fn pick_tracks(manifest: &DashManifest) -> (Option<DashTrack>, Option<DashTrack>) {
+/// `Download.format` alanında DASH video temsili seçim şeması: `dash:{adaptation}/{repId}`.
+///
+/// Representation kimliği MPD'de yalnız kendi AdaptationSet'i içinde
+/// benzersizdir; o yüzden indeks + kimlik çifti seçimi taşır. `dash:` öneki
+/// değeri yt-dlp format kimliğinden açıkça ayırır (örn. `137` ile çakışmaz):
+/// motor ve kayıt yolu bu önekle yerel DASH seçimini tanır. `repId` içinde
+/// `/` bulunursa ilk `/` sonrası aynen alınır, kaçış gerekmez.
+///
+/// Bozuk/uyumsuz değer (önek yok, indeks çözülemez, temsil manifestte yok)
+/// **hata değil** otomatik seçime düşer: eski istemciler format göndermez,
+/// kayıtlar yt-dlp kimliği taşıyabilir; HLS `chosen_start_url` ile aynı
+/// felsefe geriye uyumu korur.
+pub const DASH_FORMAT_PREFIX: &str = "dash:";
+
+/// Seçilen video temsili için `format` kimliği üretir.
+pub fn dash_format_id(adaptation_index: usize, representation_id: &str) -> String {
+    format!("{DASH_FORMAT_PREFIX}{adaptation_index}/{representation_id}")
+}
+
+/// `format` değerini (indeks, temsil kimliği) çiftine çözer; bozuksa `None`.
+pub fn parse_dash_format(format: Option<&str>) -> Option<(usize, String)> {
+    let rest = format?.trim().strip_prefix(DASH_FORMAT_PREFIX)?;
+    let (index, representation_id) = rest.split_once('/')?;
+    let adaptation_index = index.trim().parse::<usize>().ok()?;
+    Some((adaptation_index, representation_id.to_string()))
+}
+
+/// Değer yerel DASH seçim şemasında mı? (`dash:` önekli)
+pub fn is_dash_format(format: &str) -> bool {
+    format.trim().starts_with(DASH_FORMAT_PREFIX)
+}
+
+impl DashTrack {
+    /// Bu temsilin `Download.format` değeri (`dash:{adaptation}/{id}`).
+    pub fn format_id(&self) -> String {
+        dash_format_id(self.adaptation_index, &self.id)
+    }
+}
+
+/// Video temsillerini bant genişliği azalan sırada döner (kararlı sıralama:
+/// eşit bantta manifest sırası korunur). Ses/sesli temsiller girmez —
+/// sınıflandırma `kind` üzerinden, yani mevcut MPD çözümündeki
+/// `contentType`/`mimeType` önek kuralıyla aynıdır.
+pub fn video_representations(manifest: &DashManifest) -> Vec<&DashTrack> {
+    let mut videos: Vec<&DashTrack> = manifest
+        .tracks
+        .iter()
+        .filter(|track| track.kind == TrackKind::Video)
+        .collect();
+    videos.sort_by_key(|track| std::cmp::Reverse(track.bandwidth));
+    videos
+}
+
+/// Video ve ses akışını seçer.
+///
+/// Video: `chosen_format` (`dash:{adaptation}/{repId}`) geçerli bir video
+/// temsiline işaret ediyorsa **o temsil**; yoksa/bozuksa/uyumsuzsa en yüksek
+/// bant genişlikli video (mevcut otomatik davranış birebir). Ses her zaman
+/// mevcut otomatik mantıkla seçilir (en yüksek bant genişlikli ses).
+pub fn pick_tracks(
+    manifest: &DashManifest,
+    chosen_format: Option<&str>,
+) -> (Option<DashTrack>, Option<DashTrack>) {
     let best = |kind: TrackKind| {
         manifest
             .tracks
@@ -733,7 +802,21 @@ pub fn pick_tracks(manifest: &DashManifest) -> (Option<DashTrack>, Option<DashTr
             .max_by_key(|track| track.bandwidth)
             .cloned()
     };
-    (best(TrackKind::Video), best(TrackKind::Audio))
+    let chosen_video = parse_dash_format(chosen_format).and_then(|(index, rep_id)| {
+        manifest
+            .tracks
+            .iter()
+            .find(|track| {
+                track.kind == TrackKind::Video
+                    && track.adaptation_index == index
+                    && track.id == rep_id
+            })
+            .cloned()
+    });
+    (
+        chosen_video.or_else(|| best(TrackKind::Video)),
+        best(TrackKind::Audio),
+    )
 }
 
 #[cfg(test)]
@@ -787,7 +870,7 @@ mod tests {
     fn sablon_segmentleri_uretilir() {
         let manifest =
             parse_mpd(TEMPLATE_MPD, "https://cdn.example.com/dash/manifest.mpd").unwrap();
-        let (video, audio) = pick_tracks(&manifest);
+        let (video, audio) = pick_tracks(&manifest, None);
         let video = video.expect("video akışı seçildi");
         let audio = audio.expect("ses akışı seçildi");
 
@@ -829,7 +912,7 @@ mod tests {
   </Period>
 </MPD>"#;
         let manifest = parse_mpd(mpd, "https://x/y/manifest.mpd").unwrap();
-        let (video, _) = pick_tracks(&manifest);
+        let (video, _) = pick_tracks(&manifest, None);
         let video = video.expect("video var");
         // r=2 → 3 tekrar (0,2,4 sn), sonra bir 1 sn'lik → toplam 4
         assert_eq!(video.segments.len(), 4);
@@ -856,7 +939,7 @@ mod tests {
   </Period>
 </MPD>"#;
         let manifest = parse_mpd(mpd, "https://x/y/manifest.mpd").unwrap();
-        let (_, audio) = pick_tracks(&manifest);
+        let (_, audio) = pick_tracks(&manifest, None);
         let audio = audio.expect("ses var");
         assert_eq!(audio.segments.len(), 3);
         assert_eq!(audio.segments[0].url, "https://x/y/s1.m4s");
@@ -882,7 +965,7 @@ mod tests {
   </Period>
 </MPD>"#;
         let manifest = parse_mpd(mpd, "https://x/manifest.mpd").unwrap();
-        let (video, _) = pick_tracks(&manifest);
+        let (video, _) = pick_tracks(&manifest, None);
         let video = video.expect("video var");
         assert_eq!(
             video.segments[0].url,
@@ -921,6 +1004,110 @@ mod tests {
 </MPD>"#;
         let err = parse_mpd(mpd, "https://x/manifest.mpd").unwrap_err();
         assert!(err.contains("toplam süre"), "açık hata mesajı: {err}");
+    }
+
+    #[test]
+    fn format_kimligi_gidis_gelis() {
+        assert_eq!(dash_format_id(0, "v1"), "dash:0/v1");
+        assert_eq!(
+            parse_dash_format(Some("dash:0/v1")),
+            Some((0, "v1".to_string()))
+        );
+        // Kimlikte `/` varsa ilk bölümden sonrası aynen alınır.
+        assert_eq!(
+            parse_dash_format(Some("dash:2/a/b")),
+            Some((2, "a/b".to_string()))
+        );
+        // Bozuk değerler None (çağıran otomatik seçime düşer).
+        assert_eq!(parse_dash_format(None), None);
+        assert_eq!(parse_dash_format(Some("")), None);
+        assert_eq!(parse_dash_format(Some("137")), None, "yt-dlp kimliği değil");
+        assert_eq!(
+            parse_dash_format(Some("dash")),
+            None,
+            "önek tek başına yetmez"
+        );
+        assert_eq!(
+            parse_dash_format(Some("dash:0")),
+            None,
+            "indeks tek başına yetmez"
+        );
+        assert_eq!(parse_dash_format(Some("dash:x/v1")), None);
+        assert!(is_dash_format("dash:0/v1"));
+        assert!(!is_dash_format("dash"));
+        assert!(!is_dash_format("137"));
+    }
+
+    #[test]
+    fn secilen_temsil_otomatik_sesten_ayri_islenir() {
+        let manifest =
+            parse_mpd(TEMPLATE_MPD, "https://cdn.example.com/dash/manifest.mpd").unwrap();
+        // v1 en yüksek bant değil; seçim onu sabitler, ses otomatik kalır.
+        let (video, audio) = pick_tracks(&manifest, Some("dash:0/v1"));
+        let video = video.expect("video seçildi");
+        assert_eq!(video.id, "v1");
+        assert_eq!(video.height, Some(360));
+        assert_eq!(video.format_id(), "dash:0/v1");
+        let audio = audio.expect("ses otomatik seçildi");
+        assert_eq!(audio.id, "a1", "ses seçimi mevcut otomatik mantık");
+    }
+
+    #[test]
+    fn bozuk_veya_uyumsuz_secim_otomatige_duser() {
+        let manifest =
+            parse_mpd(TEMPLATE_MPD, "https://cdn.example.com/dash/manifest.mpd").unwrap();
+        for chosen in [
+            None,
+            Some(""),
+            Some("dash:garbage"),
+            Some("dash:9/yok"),
+            Some("dash:0/yok"),
+            Some("137"),
+            // Ses temsilini video diye işaretlemek de otomatige düşer.
+            Some("dash:1/a1"),
+        ] {
+            let (video, audio) = pick_tracks(&manifest, chosen);
+            let video = video.expect("video seçildi");
+            assert_eq!(video.id, "v2", "seçim {chosen:?} otomatikte en yüksek bant");
+            assert!(audio.is_some(), "ses seçimden etkilenmez ({chosen:?})");
+        }
+    }
+
+    #[test]
+    fn ayni_temsil_kimligi_adaptation_ile_ayrisir() {
+        // İki video AdaptationSet'i de "v1" kimliğini taşır; indeks belirler.
+        let mpd = r#"<MPD mediaPresentationDuration="PT4S">
+  <Period>
+    <AdaptationSet mimeType="video/mp4">
+      <SegmentTemplate media="s-$Number$.m4s" duration="2" timescale="1"/>
+      <Representation id="v1" bandwidth="500000" height="360"/>
+    </AdaptationSet>
+    <AdaptationSet mimeType="video/mp4">
+      <SegmentTemplate media="s-$Number$.m4s" duration="2" timescale="1"/>
+      <Representation id="v1" bandwidth="3000000" height="1080"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let manifest = parse_mpd(mpd, "https://x/manifest.mpd").unwrap();
+        // İkinci adaptation (indeks 1) seçilirse onun 1080p temsili gelir.
+        let (video, _) = pick_tracks(&manifest, Some("dash:1/v1"));
+        assert_eq!(video.expect("video var").height, Some(1080));
+        // İndeks 0 seçilirse ilk adaptation'ın temsili gelir.
+        let (video, _) = pick_tracks(&manifest, Some("dash:0/v1"));
+        assert_eq!(video.expect("video var").height, Some(360));
+    }
+
+    #[test]
+    fn video_temsilleri_bant_azalan_ve_ses_girmez() {
+        let manifest =
+            parse_mpd(TEMPLATE_MPD, "https://cdn.example.com/dash/manifest.mpd").unwrap();
+        let videos = video_representations(&manifest);
+        let ids: Vec<&str> = videos.iter().map(|track| track.id.as_str()).collect();
+        assert_eq!(ids, ["v2", "v1"], "bant azalan, ses temsil listede yok");
+        assert!(videos.iter().all(|track| track.kind == TrackKind::Video));
+        assert_eq!(videos[0].format_id(), "dash:0/v2");
+        assert_eq!(videos[1].format_id(), "dash:0/v1");
+        assert_eq!(videos[0].adaptation_index, 0);
     }
 
     #[test]

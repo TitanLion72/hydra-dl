@@ -52,7 +52,7 @@ pub async fn probe(
     headers: RequestHeaders<'_>,
 ) -> Result<DashProbe, String> {
     let parsed = load_manifest(client, mpd_url, headers).await?;
-    let (video, audio) = manifest::pick_tracks(&parsed);
+    let (video, audio) = manifest::pick_tracks(&parsed, None);
     Ok(DashProbe {
         video_id: video.as_ref().map(|track| track.id.clone()),
         audio_id: audio.as_ref().map(|track| track.id.clone()),
@@ -197,9 +197,13 @@ pub struct DashOutput {
     pub height: Option<u64>,
 }
 
-/// MPD'yi indirir, en iyi video (+ varsa ses) akışını indirir.
+/// MPD'yi indirir, seçilen (ya da en iyi) video (+ varsa otomatik ses)
+/// akışını indirir.
 ///
-/// `stem` çıktı dosya köküdür; uzantı mime'a göre seçilir.
+/// `chosen_format` `dash:{adaptation}/{repId}` şemasında (`crate::dash`)
+/// bir seçim olabilir; bozuk/uyumsuzsa otomatik en yüksek bant seçilir —
+/// ses her durumda otomatik eşleşir. `stem` çıktı dosya köküdür; uzantı
+/// mime'a göre seçilir.
 #[allow(clippy::too_many_arguments)]
 pub async fn download<P>(
     client: &Client,
@@ -207,6 +211,7 @@ pub async fn download<P>(
     headers: RequestHeaders<'_>,
     out_dir: &Path,
     stem: &str,
+    chosen_format: Option<&str>,
     cancel: &CancelToken,
     limiter: &RateLimiter,
     progress: P,
@@ -217,7 +222,7 @@ where
     let parsed = load_manifest(client, mpd_url, headers)
         .await
         .map_err(DashError::Message)?;
-    let (video, audio) = manifest::pick_tracks(&parsed);
+    let (video, audio) = manifest::pick_tracks(&parsed, chosen_format);
     if video.is_none() && audio.is_none() {
         return Err(DashError::Message("MPD'de indirilebilir akış yok.".into()));
     }

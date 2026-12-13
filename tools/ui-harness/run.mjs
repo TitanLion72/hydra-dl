@@ -24,6 +24,8 @@ const TORRENT_URL =
   "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=arsiv-2026";
 const HLS_URL = "https://cdn.example.com/master.m3u8";
 const HLS_VARIANT_720 = "https://cdn.example.com/720/index.m3u8";
+const DASH_URL = "https://cdn.example.com/manifest.mpd";
+const DASH_REP_360 = "dash:0/v360";
 const READY_TIMEOUT = 60_000;
 
 let failures = 0;
@@ -544,6 +546,38 @@ export async function check() {
     check(hlsAdd.media === undefined, "HLS api.add media bayragisiz cagrildi");
     await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
     ok("HLS varyant secimiyle indirme gonderildi");
+
+    // --- 4-dash. DASH temsil secimi ------------------------------------------
+    // Mock probe MPD icin `dash:` semali temsil formats'i dondurur; ilk satir
+    // (en yuksek bant) secili gelir. Ikinci temsil secilip Incele ile
+    // indirilirse `api.add` govdesinde `format` secilen temsil kimligi
+    // olmali ve `media` gitmemeli (DASH motoru bizimki).
+    await page.fill("#url-input", DASH_URL);
+    await page.click("#probe-btn");
+    await page.waitForSelector("#probe-sheet:not([hidden])", { timeout: 20_000 });
+    await page.waitForSelector("#probe-formats .format-row", { timeout: 20_000 });
+    check((await page.locator("#probe-formats .format-row").count()) === 2, "DASH temsil satiri sayisi 2");
+    check(
+      await page.locator("#probe-formats .format-row").first().locator("input[type=radio]").isChecked(),
+      "DASH'te ilk temsil (en yuksek bant) secili",
+    );
+    await page.locator(`#probe-formats .format-row input[value='${DASH_REP_360}']`).check();
+    const beforeDashAdd = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.click("#probe-download");
+    await page.waitForFunction(
+      (before) => window.__hydraCalls.add.length > before,
+      beforeDashAdd,
+      { timeout: 10_000 },
+    );
+    const dashAdd = await page.evaluate(() => window.__hydraCalls.add.at(-1));
+    check(dashAdd.url === DASH_URL, `DASH api.add dogru url ile cagrildi (${dashAdd.url})`);
+    check(
+      dashAdd.format === DASH_REP_360,
+      `DASH secilen temsil kimligi format olarak gitti (${dashAdd.format})`,
+    );
+    check(dashAdd.media === undefined, "DASH api.add media bayragisiz cagrildi");
+    await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
+    ok("DASH temsil secimiyle indirme gonderildi");
 
     // --- 4b. Torrent: dosya listesi ve secim -------------------------------
     await page.fill("#url-input", TORRENT_URL);

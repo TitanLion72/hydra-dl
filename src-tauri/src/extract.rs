@@ -450,6 +450,73 @@ fn bitrate_label(bps: u64) -> String {
     }
 }
 
+/// DASH manifestindeki video temsillerini `Format` listesine çevirir.
+///
+/// `id` şeması `dash:{adaptationIndex}/{representationId}` (`dash.rs`'te
+/// belgeli); motor bu değeri `format` olarak alırsa seçilen temsili indirir,
+/// ses otomatik eşleşir. Sıra bant azalan, kararlı (arayüz ilkini seçili
+/// gösterir, yani varsayılan en yüksek kalitedir). Bozuk/DRM'li MPD ya da
+/// video temsili yoksa boş liste döner; çağıran eski davranışa düşer.
+pub fn parse_dash_representations(mpd: &str, base: &str) -> Vec<Format> {
+    let Ok(manifest) = crate::dash::parse_mpd(mpd, base) else {
+        return Vec::new();
+    };
+    crate::dash::video_representations(&manifest)
+        .into_iter()
+        .map(|track| {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(height) = track.height {
+                parts.push(format!("{height}p"));
+            }
+            if track.bandwidth > 0 {
+                parts.push(bitrate_label(track.bandwidth));
+            }
+            if let Some(codecs) = track.codecs.as_deref().and_then(dash_codec_label) {
+                parts.push(codecs);
+            }
+            let label = if parts.is_empty() {
+                "DASH temsili".to_string()
+            } else {
+                parts.join(" · ")
+            };
+            Format {
+                id: track.format_id(),
+                label,
+                ext: Some("mpd".into()),
+                height: track.height.and_then(|h| u32::try_from(h).ok()),
+                // MPD segment boyutlarından dosya boyutu çıkarılmaz; şema
+                // `filesize` yokluğunu izin verir (HLS varyantlarıyla aynı).
+                filesize: None,
+                vcodec: track.codecs.clone(),
+                acodec: None,
+                note: Some("DASH temsili".into()),
+            }
+        })
+        .collect()
+}
+
+/// Codec dizgisinin kısa etiketi: `avc1.640028` → `AVC`, `vp09...` → `VP9`.
+/// Bilinmeyen codec ilk belirteci aynen taşır; boşsa `None`.
+fn dash_codec_label(codecs: &str) -> Option<String> {
+    let token = codecs.split(',').next()?.trim();
+    let head = token.split('.').next()?.trim();
+    if head.is_empty() {
+        return None;
+    }
+    let label = if head.starts_with("avc1") || head.starts_with("avc3") {
+        "AVC"
+    } else if head.starts_with("hvc1") || head.starts_with("hev1") {
+        "HEVC"
+    } else if head.starts_with("vp09") || head.starts_with("vp9") {
+        "VP9"
+    } else if head.starts_with("av01") {
+        "AV1"
+    } else {
+        head
+    };
+    Some(label.to_string())
+}
+
 fn ytdlp_formats_to_formats(list: &[YtdlpFormat]) -> Vec<Format> {
     let mut out: Vec<Format> = list
         .iter()
@@ -636,25 +703,34 @@ pub async fn probe_with(
                 if let Ok(text) = fetch_text(client, raw_url).await {
                     result.formats = parse_hls_variants(&text, raw_url);
                 }
+            } else if let Ok(text) = fetch_text(client, raw_url).await {
+                result.formats = parse_dash_representations(&text, raw_url);
             }
             result.filename =
                 Some(crate::util::filename_from_url(raw_url).unwrap_or_else(|| "stream".into()));
             // HLS'te yapay "hls" formatı konmaz: liste yalnız gerçek
-            // varyantlardır (medya playlist'inde boş). DASH'te temsil
-            // seçimi henüz yok; tek yapay kayıt otomatik yolu temsil eder.
+            // varyantlardır (medya playlist'inde boş). DASH'te yerel MPD
+            // çözülebildiyse liste gerçek temsillerdir ve yt-dlp gerekmez.
+            // Çözülemezse (DRM/bozuk/temsil yok) eski tek yapay kayıt ve
+            // yt-dlp yolu korunur: sayfa-içi gömülü MPD'ler bu dalda değildir,
+            // onların yolu (yt-dlp formatları) aynen sürer.
             if is_dash(raw_url) {
-                result.formats.push(Format {
-                    id: "dash".into(),
-                    label: "DASH akışı (yt-dlp)".into(),
-                    ext: Some("mpd".into()),
-                    height: None,
-                    filesize: None,
-                    vcodec: None,
-                    acodec: None,
-                    note: Some("manifest".into()),
-                });
+                if result.formats.is_empty() {
+                    result.formats.push(Format {
+                        id: "dash".into(),
+                        label: "DASH akışı (yt-dlp)".into(),
+                        ext: Some("mpd".into()),
+                        height: None,
+                        filesize: None,
+                        vcodec: None,
+                        acodec: None,
+                        note: Some("manifest".into()),
+                    });
+                    result.needs_ytdlp = ytdlp_bin.is_some();
+                } else {
+                    result.needs_ytdlp = false;
+                }
             }
-            result.needs_ytdlp = is_dash(raw_url) && ytdlp_bin.is_some();
             return Ok(result);
         }
     }
@@ -1089,6 +1165,74 @@ mod tests {
         assert!(
             formats.is_empty(),
             "medya playlist format uretmemeli: {formats:?}"
+        );
+    }
+
+    #[test]
+    fn dash_temsilleri_formata_cevirilir() {
+        let mpd = r#"<MPD mediaPresentationDuration="PT30S">
+  <Period>
+    <AdaptationSet mimeType="video/mp4">
+      <SegmentTemplate media="seg-$Number$.m4s" duration="2" timescale="1"/>
+      <Representation id="v1" bandwidth="500000" width="640" height="360" codecs="avc1.4d401e"/>
+      <Representation id="v2" bandwidth="3000000" width="1920" height="1080" codecs="avc1.640028"/>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4">
+      <SegmentTemplate media="a-$Number$.m4s" duration="2" timescale="1"/>
+      <Representation id="a1" bandwidth="128000" codecs="mp4a.40.2"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let formats = parse_dash_representations(mpd, "https://cdn.example.com/dash/manifest.mpd");
+        assert_eq!(formats.len(), 2, "yalnız video temsilleri: {formats:?}");
+        // Bant azalan: 1080p önce, arayüz ilkini seçili gösterir.
+        assert_eq!(formats[0].id, "dash:0/v2");
+        assert_eq!(formats[0].height, Some(1080));
+        assert_eq!(formats[0].ext.as_deref(), Some("mpd"));
+        assert!(
+            formats[0].label.contains("1080p"),
+            "etiket: {}",
+            formats[0].label
+        );
+        assert!(
+            formats[0].label.contains("3,0 Mbps"),
+            "etiket: {}",
+            formats[0].label
+        );
+        assert!(
+            formats[0].label.contains("AVC"),
+            "codec etiketi: {}",
+            formats[0].label
+        );
+        assert_eq!(
+            formats[0].filesize, None,
+            "şema filesize yokluğuna izin verir"
+        );
+        assert_eq!(formats[0].vcodec.as_deref(), Some("avc1.640028"));
+        assert_eq!(formats[1].id, "dash:0/v1");
+        assert_eq!(formats[1].height, Some(360));
+        assert!(
+            formats.iter().all(|f| !f.id.contains("a1")),
+            "ses temsili forma girmez (ses otomatik)"
+        );
+    }
+
+    #[test]
+    fn dash_bozuk_ve_ses_only_mpd_bos_liste_verir() {
+        // Bozuk metin: çağıran eski yapay kayıt/yt-dlp yoluna düşer.
+        assert!(parse_dash_representations("manifest değil", "https://x/m.mpd").is_empty());
+        let audio_only = r#"<MPD mediaPresentationDuration="PT4S">
+  <Period>
+    <AdaptationSet mimeType="audio/mp4">
+      <Representation id="a" bandwidth="64000">
+        <SegmentList><SegmentURL media="s1.m4s"/></SegmentList>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        assert!(
+            parse_dash_representations(audio_only, "https://x/m.mpd").is_empty(),
+            "video temsili yoksa liste boş (seçim yok)"
         );
     }
 

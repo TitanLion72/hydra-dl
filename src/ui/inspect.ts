@@ -314,12 +314,17 @@ export function initInspect(d: InspectDeps) {
         // HLS/DASH kendi motorumuzla indirilir (yt-dlp yoluna sapmasın):
         // HLS'te seçili format bir varyant adresidir ve motor doğrudan onu
         // indirir; seçim yoksa gönderilmez, motor en yüksek varyantı seçer.
-        // DASH'te temsil seçimi henüz yok, `format` aynen gönderilmez.
+        // DASH'te `dash:` önekli format seçili video temsilidir ve aynen
+        // gider; önekli olmayan dash formatları (eski yapay "dash" kaydı
+        // gibi) yt-dlp yollarına aittir, burada gönderilmez — motor
+        // otomatik en yüksek bandı seçer.
         // Eski yapay kimlikler ("hls"/"direct") de gönderilmez.
         media: probeState.kind === "media" ? true : undefined,
         format:
           probeState.kind === "dash"
-            ? undefined
+            ? format && format.startsWith("dash:")
+              ? format
+              : undefined
             : format && format !== "direct" && format !== "hls"
               ? format
               : undefined,

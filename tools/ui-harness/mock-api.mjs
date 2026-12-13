@@ -304,6 +304,40 @@ const HLS_PROBE_RESULT = {
   warnings: [],
 };
 
+// DASH probe'u: formats `dash:{adaptation}/{repId}` kimlikleridir, en yüksek bant önce gelir.
+const DASH_PROBE_RESULT = {
+  ok: true,
+  url: "https://cdn.example.com/manifest.mpd",
+  finalUrl: "https://cdn.example.com/manifest.mpd",
+  kind: "dash",
+  title: null,
+  filename: "manifest.mp4",
+  size: null,
+  mime: null,
+  resumable: true,
+  needsYtdlp: false,
+  formats: [
+    {
+      id: "dash:0/v1080",
+      label: "1080p · 3,0 Mbps · AVC",
+      ext: "mpd",
+      height: 1080,
+      vcodec: "avc1.640028",
+      note: "DASH temsili",
+    },
+    {
+      id: "dash:0/v360",
+      label: "360p · 0,5 Mbps · AVC",
+      ext: "mpd",
+      height: 360,
+      vcodec: "avc1.4d401e",
+      note: "DASH temsili",
+    },
+  ],
+  candidates: [],
+  warnings: [],
+};
+
 const TORRENT_LISTING = {
   name: "arsiv-2026",
   infoHash: "0123456789abcdef0123456789abcdef01234567",
@@ -380,6 +414,9 @@ export const api = {
     }
     if (/\.m3u8($|\?)/i.test(url)) {
       return { ...HLS_PROBE_RESULT, url, finalUrl: url };
+    }
+    if (/\.mpd($|\?)/i.test(url)) {
+      return { ...DASH_PROBE_RESULT, url, finalUrl: url };
     }
     // Yedek aday: panelin yeniden probe ile güncellendiği ayırt edilsin.
     if (url.startsWith("https://yedek.example.org/")) {

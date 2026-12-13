@@ -874,6 +874,8 @@ async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
             return;
         }
     };
+    // Kayıt anında saklanan `format` (`dash:...` seçimi) resume'da da aynı
+    // temsille sürer; bozuksa/uyumsuzsa motor otomatik seçime düşer.
     let result = crate::engine::dash::download(
         &client,
         &local.url,
@@ -884,6 +886,7 @@ async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
         ),
         &dir,
         &stem,
+        local.format.as_deref(),
         &cancel,
         &limiter,
         on_progress,
@@ -1171,9 +1174,17 @@ pub async fn add(
                 .format
                 .as_deref()
                 .is_some_and(crate::engine::hls::is_variant_url));
+    // `dash:` şemalı format da yerel DASH motorunundur (HLS varyant
+    // adresiyle aynı desen): seçim kayıt anında saklanır, motor uygular.
+    // Bozuk `dash:` değeri de bu kola gider — motor otomatik seçime düşer.
+    // yt-dlp kimliği taşıyan format ise eski davranışla medya yoluna gider.
     let use_dash = !use_hls
         && options.media != Some(true)
-        && options.format.is_none()
+        && (options.format.is_none()
+            || options
+                .format
+                .as_deref()
+                .is_some_and(crate::dash::is_dash_format))
         && crate::extract::is_dash(url);
     let wants_media = !use_hls && !use_dash && (hinted == Kind::Media || options.format.is_some());
     let ytdlp_path = crate::ytdlp::resolve(&state.app, &settings.ytdlp_path);
