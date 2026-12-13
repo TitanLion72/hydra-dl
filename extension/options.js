@@ -7,6 +7,7 @@ const el = {
   port: document.getElementById("port"),
   showPanel: document.getElementById("show-panel"),
   hunter: document.getElementById("hunter"),
+  hoverDownload: document.getElementById("hover-download"),
   netCapture: document.getElementById("net-capture"),
   ask: document.getElementById("ask"),
   save: document.getElementById("save"),
@@ -24,6 +25,7 @@ async function load() {
   el.port.value = String(settings.port);
   el.showPanel.checked = settings.showPanel;
   el.hunter.checked = settings.hunterEnabled;
+  el.hoverDownload.checked = settings.hoverDownload === true;
   el.netCapture.checked = settings.netCapture;
   el.ask.checked = settings.askOnDownload;
 }
@@ -39,6 +41,7 @@ function readForm() {
     port,
     showPanel: el.showPanel.checked,
     hunterEnabled: el.hunter.checked,
+    hoverDownload: el.hoverDownload.checked,
     netCapture: el.netCapture.checked,
     askOnDownload: el.ask.checked,
   };

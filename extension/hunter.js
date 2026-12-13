@@ -8,6 +8,8 @@
 
   const HOST_ID = "hydra-hunter-host";
   const TARGET_SELECTOR = "video, audio, source, img, a[href], iframe, embed, object";
+  // Hover düğmesi (IDM tarzı): avcı seçiminden ayrı, yalnız bu öğelerde görünür.
+  const HOVER_SELECTOR = "video, audio, img, a[href]";
   // Üst çubuk yalnız üst frame'de görünür; iframe'lerde yalnız seçim arayüzü çalışır.
   const IS_TOP_FRAME = (() => {
     try {
@@ -90,6 +92,22 @@
       border-color: rgba(34, 211, 238, 0.5);
       color: #cffafe;
     }
+    .hover-btn {
+      position: fixed;
+      display: none;
+      pointer-events: auto;
+      cursor: pointer;
+      padding: 6px 12px;
+      border: 0;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #22d3ee, #8b5cf6);
+      color: #04121a;
+      font: 700 12px/1.3 "Segoe UI", system-ui, sans-serif;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+      z-index: 2147483647;
+    }
+    .hover-btn:hover { filter: brightness(1.12); }
+    .hover-btn:active { transform: translateY(1px); }
   `;
 
   const state = {
@@ -103,6 +121,11 @@
     toastTimer: 0,
     hoverEl: null,
     rafId: 0,
+    hoverEnabled: false,
+    hoverAttached: false,
+    hoverBtn: null,
+    hoverTarget: null,
+    hoverRafId: 0,
   };
 
   function sendMessage(message) {
@@ -154,9 +177,20 @@
     const toast = document.createElement("div");
     toast.className = "toast";
 
+    // Tekil (singleton) hover düğmesi: bir sayfada en fazla bir tane olur.
+    const hoverBtn = document.createElement("button");
+    hoverBtn.type = "button";
+    hoverBtn.className = "hover-btn";
+    hoverBtn.textContent = "İndir";
+    hoverBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void downloadHoverTarget();
+    });
+
     bar.style.display = state.active ? "flex" : "none";
     // iframe'lerde üst çubuk gösterilmez (sayfa başına bir tane).
-    shadow.append(...(IS_TOP_FRAME ? [bar] : []), frame, tag, toast);
+    shadow.append(...(IS_TOP_FRAME ? [bar] : []), frame, tag, toast, hoverBtn);
     (document.body || document.documentElement).appendChild(host);
 
     state.host = host;
@@ -165,6 +199,7 @@
     state.frame = frame;
     state.tag = tag;
     state.toast = toast;
+    state.hoverBtn = hoverBtn;
   }
 
   function showToast(message, tone) {
@@ -257,6 +292,150 @@
     const tagTop = rect.top > 26 ? rect.top - 24 : rect.top;
     tag.style.left = `${Math.max(4, Math.min(rect.left, window.innerWidth - 240))}px`;
     tag.style.top = `${Math.max(4, tagTop)}px`;
+  }
+
+  function pickHoverElement(x, y) {
+    const element = document.elementFromPoint(x, y);
+    if (!element || !element.closest) return null;
+    if (element.closest(`#${HOST_ID}`)) return null;
+    return element.closest(HOVER_SELECTOR);
+  }
+
+  function hideHoverBtn() {
+    if (state.hoverBtn) state.hoverBtn.style.display = "none";
+  }
+
+  // Düğme öğenin sağ üst köşesinin hemen üstünde durur; üstte yer yoksa
+  // öğenin içine taşar. Kaydırmada aynı hedef yeniden konumlanır.
+  function paintHoverButton(element) {
+    const btn = state.hoverBtn;
+    if (!btn || !state.hoverEnabled || !element) {
+      hideHoverBtn();
+      return;
+    }
+    const rect = element.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) {
+      hideHoverBtn();
+      return;
+    }
+    if (rect.bottom < 0 || rect.right < 0 || rect.top > window.innerHeight || rect.left > window.innerWidth) {
+      hideHoverBtn();
+      return;
+    }
+    btn.style.display = "block";
+    const bw = btn.offsetWidth || 64;
+    const bh = btn.offsetHeight || 28;
+    const left = Math.max(4, Math.min(rect.right - bw, window.innerWidth - bw - 4));
+    const preferredTop = rect.top >= bh + 6 ? rect.top - bh - 2 : rect.top + 4;
+    const top = Math.max(4, Math.min(preferredTop, window.innerHeight - bh - 4));
+    btn.style.left = `${left}px`;
+    btn.style.top = `${top}px`;
+  }
+
+  function onHoverMouseMove(event) {
+    if (!state.hoverEnabled) return;
+    // Fare düğmenin üstündeyse hedefi kaybetme (düğme shadow içinde).
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+    if (state.hoverBtn && path.includes(state.hoverBtn)) {
+      paintHoverButton(state.hoverTarget);
+      return;
+    }
+    if (state.hoverRafId) return;
+    const { clientX, clientY } = event;
+    state.hoverRafId = requestAnimationFrame(() => {
+      state.hoverRafId = 0;
+      if (!state.hoverEnabled) return;
+      state.hoverTarget = pickHoverElement(clientX, clientY);
+      paintHoverButton(state.hoverTarget);
+    });
+  }
+
+  function onHoverScroll() {
+    if (!state.hoverEnabled) return;
+    paintHoverButton(state.hoverTarget);
+  }
+
+  function attachHover() {
+    if (state.hoverAttached) return;
+    window.addEventListener("mousemove", onHoverMouseMove, true);
+    window.addEventListener("scroll", onHoverScroll, true);
+    state.hoverAttached = true;
+  }
+
+  function detachHover() {
+    if (!state.hoverAttached) return;
+    window.removeEventListener("mousemove", onHoverMouseMove, true);
+    window.removeEventListener("scroll", onHoverScroll, true);
+    state.hoverAttached = false;
+  }
+
+  function teardownHost() {
+    clearTimeout(state.toastTimer);
+    if (state.host && state.host.parentNode) state.host.parentNode.removeChild(state.host);
+    state.host = null;
+    state.shadow = null;
+    state.bar = null;
+    state.frame = null;
+    state.tag = null;
+    state.toast = null;
+    state.hoverBtn = null;
+    state.hoverTarget = null;
+  }
+
+  function setHoverEnabled(enabled) {
+    state.hoverEnabled = enabled === true;
+    if (state.hoverEnabled) {
+      ensureUi();
+      attachHover();
+      return;
+    }
+    detachHover();
+    hideHoverBtn();
+    state.hoverTarget = null;
+    if (state.hoverRafId) {
+      cancelAnimationFrame(state.hoverRafId);
+      state.hoverRafId = 0;
+    }
+    // Avcı da kapalıysa sayfadaki arayüzü tamamen kaldır.
+    if (!state.active) teardownHost();
+  }
+
+  async function downloadHoverTarget() {
+    const element = state.hoverTarget;
+    hideHoverBtn();
+    if (!element || !state.hoverEnabled) return;
+    const url = resolveUrl(element);
+    if (!url) {
+      showToast("Bu öğede indirilebilir bir adres bulunamadı.", "warn");
+      return;
+    }
+    if (/^data:/i.test(url)) {
+      showToast("data: adresleri doğrudan indirilemez, bu öğe atlandı.", "warn");
+      return;
+    }
+    // blob: için handlePick ile aynı davranış: sayfa adresi gönderilir.
+    const isBlob = /^blob:/i.test(url);
+    if (!isBlob && !ALLOWED_SCHEME.test(url)) {
+      showToast("Bu bağlantı türü desteklenmiyor (yalnız http/https/ftp/magnet).", "warn");
+      return;
+    }
+    const pageUrl = pageReferer() || location.href;
+    const response = await sendMessage({
+      type: "hunter-pick",
+      url: isBlob ? pageUrl : url,
+      referer: pageUrl,
+      pageTitle: document.title,
+      fromBlob: isBlob,
+    });
+    if (response && response.ok === false) {
+      showToast(`Hydra DL: ${response.error || "eklenemedi"}`, "warn");
+      return;
+    }
+    if (isBlob) {
+      showToast("blob: medya doğrudan alınamıyor; sayfa adresi gönderildi.", "warn");
+      return;
+    }
+    showToast("İndirme isteği gönderildi.", "warn");
   }
 
   function onMouseMove(event) {
@@ -380,7 +559,9 @@
     if (state.active) return true;
     const health = await sendMessage({ type: "hydra-health" });
     if (!health || health.ok !== true) {
-      // Uygulama kapalı: sessizce bekle, ayar açık kalsın.
+      // Uygulama kapalı: her yolda (ilk yükleme, hunter-set, kısayol)
+      // görünür bilgi ver; ayar açık kalsın, uygulama açılınca çalışır.
+      showToast("Hydra DL açık değil; avcı modu uygulamayı açınca çalışacak.", "warn");
       return false;
     }
     ensureUi();
@@ -399,15 +580,17 @@
       cancelAnimationFrame(state.rafId);
       state.rafId = 0;
     }
-    clearTimeout(state.toastTimer);
-    if (state.host && state.host.parentNode) state.host.parentNode.removeChild(state.host);
-    state.host = null;
-    state.shadow = null;
-    state.bar = null;
-    state.frame = null;
-    state.tag = null;
-    state.toast = null;
     state.hoverEl = null;
+    // Hover düğmesi açıksa host (ve düğme/toast) yaşamaya devam eder;
+    // yalnız avcı çerçevesi/çubuğu gizlenir.
+    if (state.hoverEnabled) {
+      clearTimeout(state.toastTimer);
+      if (state.bar) state.bar.style.display = "none";
+      if (state.frame) state.frame.style.display = "none";
+      if (state.tag) state.tag.style.display = "none";
+      return;
+    }
+    teardownHost();
   }
 
   async function toggle() {
@@ -426,7 +609,13 @@
   }
 
   HX.api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (!message || message.type !== "hunter-set") return false;
+    if (!message || typeof message.type !== "string") return false;
+    if (message.type === "hover-set") {
+      setHoverEnabled(message.enabled === true);
+      sendResponse({ ok: true, active: state.hoverEnabled });
+      return false;
+    }
+    if (message.type !== "hunter-set") return false;
     if (message.enabled === true) {
       void activate().then((started) => sendResponse({ ok: true, active: started }));
       return true;
@@ -438,7 +627,8 @@
 
   (async () => {
     try {
-      const stored = await HX.api.storage.sync.get({ hunterEnabled: false });
+      const stored = await HX.api.storage.sync.get({ hunterEnabled: false, hoverDownload: false });
+      if (stored.hoverDownload === true) setHoverEnabled(true);
       if (stored.hunterEnabled === true) await activate();
     } catch (_err) {
       // sessiz

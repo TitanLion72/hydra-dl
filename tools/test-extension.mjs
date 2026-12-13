@@ -271,6 +271,96 @@ check("compat.js dışında doğrudan chrome.* çağrısı yok", () => {
   assert.deepEqual(offenders, []);
 });
 
+// ---------------------------------------------------------------- hover + sağ tık + health
+//
+// Faz 1b: hover indirme düğmesi (varsayılan kapalı), sağ tık "page" bağlamı,
+// SW açılışunda createMenus ve health başarısızlığında görünür toast yolu.
+
+check("hoverDownload varsayılan kapalı (shared + hunter + netCapture değişmezleri)", () => {
+  const shared = files.get("shared.js");
+  assert.ok(shared.includes("hoverDownload: false"), "shared.js varsayılanı hoverDownload: false değil");
+  assert.ok(
+    shared.includes("hoverDownload: stored.hoverDownload === true"),
+    "getSettings hoverDownload'ı yalnız === true ise açmalı",
+  );
+  assert.ok(shared.includes('"hoverDownload"') && shared.includes("saveSettings"), "saveSettings hoverDownload anahtarı yok");
+  assert.ok(shared.includes("hunterEnabled: false"), "hunterEnabled varsayılanı kapalı kalmalı");
+  assert.ok(shared.includes("netCapture: false"), "netCapture varsayılanı kapalı kalmalı");
+});
+
+check("manifest içerik betiği hunter.js'i içerir (hover düğmesi orada)", () => {
+  const js = manifest.content_scripts?.[0]?.js ?? [];
+  assert.ok(js.includes("hunter.js"), "content_scripts içinde hunter.js yok");
+  assert.ok(manifest.permissions.includes("contextMenus"), "contextMenus izni kaybolmuş");
+});
+
+check("hover düğmesi: createElement button + singleton + İndir + hover-set yolu", () => {
+  const hunter = files.get("hunter.js");
+  assert.ok(hunter.includes('createElement("button")'), "hover için button öğesi yok");
+  assert.ok(hunter.includes("hover-btn"), ".hover-btn stili yok");
+  assert.ok(hunter.includes('"İndir"'), "düğme metni İndir değil");
+  assert.ok(hunter.includes("hoverDownload === true"), "hover yalnız ayarı true ise açılmıyor");
+  assert.ok(hunter.includes("hover-set"), "background hover-set mesaj yolu yok");
+  assert.ok(hunter.includes("HOVER_SELECTOR"), "HOVER_SELECTOR yok");
+  assert.ok(hunter.includes("downloadHoverTarget"), "hover tıklama indirme yolu yok");
+  // Tek düğme: yalnız bir createElement("button") olmalı (singleton).
+  assert.equal((hunter.match(/createElement\("button"\)/g) || []).length, 1, "birden çok düğme oluşturuluyor");
+});
+
+check("popup + options hover anahtarı (HTML + JS)", () => {
+  for (const html of ["popup.html", "options.html"]) {
+    assert.ok(files.get(html).includes('id="hover-download"'), `${html}'de hover anahtarı yok`);
+  }
+  for (const js of ["popup.js", "options.js"]) {
+    assert.ok(files.get(js).includes("hoverDownload"), `${js} hoverDownload kullanmıyor`);
+    assert.ok(files.get(js).includes("hover-download"), `${js} hover-download öğesini bağlamıyor`);
+  }
+});
+
+check("sağ tık: createMenus kaydı + indir menüsünde page bağlamı + SW açılış kurulumu", () => {
+  const bg = files.get("background.js");
+  assert.ok(bg.includes("contextMenus.create"), "contextMenus.create çağrısı yok");
+  assert.match(
+    bg,
+    /MENU_DOWNLOAD[\s\S]*?contexts:\s*\[[^\]]*"page"/,
+    "indir menüsü contexts içinde page yok",
+  );
+  assert.match(bg, /^void createMenus\(\);/m, "SW açılışında bağımsız createMenus() çağrısı yok");
+  assert.ok(bg.includes("onInstalled") && bg.includes("onStartup"), "onInstalled/onStartup kaydı kaybolmuş");
+  assert.ok(bg.includes("hover-set"), "hover ayarı sekmelere yayınlanmıyor");
+});
+
+check("sağ tık menü oluşturma hatası notify ile gösterilir (console.warn değil)", () => {
+  const bg = files.get("background.js");
+  const start = bg.indexOf("async function createMenus()");
+  const end = bg.indexOf("HX.api.runtime.onInstalled");
+  assert.ok(start >= 0 && end > start, "createMenus gövdesi bulunamadı");
+  const body = bg.slice(start, end);
+  assert.ok(body.includes("notify("), "createMenus hatasında notify yok");
+  assert.ok(body.includes("oluşturulamadı"), "createMenus hata metni yok");
+  assert.ok(!body.includes("console.warn"), "createMenus hâlâ console.warn kullanıyor");
+});
+
+check("health başarısızlığı activate içinde görünür toast yoluna girer", () => {
+  const hunter = files.get("hunter.js");
+  const start = hunter.indexOf("async function activate()");
+  const end = hunter.indexOf("function deactivate()");
+  assert.ok(start >= 0 && end > start, "activate gövdesi bulunamadı");
+  const body = hunter.slice(start, end);
+  assert.ok(body.includes("hydra-health"), "activate health sorgusu yok");
+  assert.ok(body.includes("showToast("), "activate health başarısızlığında toast yok (sessiz yol)");
+  assert.ok(!body.includes("sessizce bekle"), "activate hâlâ sessiz return yolunu anlatıyor");
+});
+
+check("popup avcı/hover 'açık' mesajı health sonucuna bağlı", () => {
+  const popup = files.get("popup.js");
+  assert.ok(popup.includes("refreshHealth()"), "popup health kontrolü yok");
+  assert.ok(
+    popup.includes("uygulama kapalı olabilir"),
+    "popup uygulama kapalıyken koşulsuz 'açık' diyor olabilir",
+  );
+});
+
 // ---------------------------------------------------------------- paketler
 
 const chromeManifestPath = path.join(root, "build/extensions/chrome/manifest.json");

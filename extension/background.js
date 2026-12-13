@@ -16,13 +16,20 @@ async function createMenus() {
     // zaten yok
   }
   const create = (props) =>
-    Promise.resolve(HX.api.contextMenus.create(props)).catch((err) =>
-      console.warn("[hydra] menü oluşturulamadı", props.id, err?.message ?? err),
-    );
+    Promise.resolve(HX.api.contextMenus.create(props)).catch((err) => {
+      // Tekrar kurma (ör. SW yeniden uyandı) sessizce yutulur ama gerçek
+      // oluşturma hatası kullanıcıya bildirimle gösterilir.
+      notify(
+        "Hydra DL",
+        `Sağ tık menüsü oluşturulamadı (${props.id}): ${err?.message ?? err}`,
+      );
+    });
   await create({
     id: MENU_DOWNLOAD,
     title: "Hydra DL ile indir",
-    contexts: ["link", "video", "audio", "image"],
+    // "page": boş alanda sağ tıkta sayfa adresi indirilir/incelemeye gider
+    // (tıklama akışı link/src yoksa pageUrl'i hedef alır).
+    contexts: ["link", "video", "audio", "image", "page"],
   });
   // "Bu sayfayı incele" paneli açar; panel kapalıysa menüde de görünmesin.
   if (settings.showPanel) {
@@ -41,6 +48,9 @@ async function createMenus() {
 
 HX.api.runtime.onInstalled.addListener(() => void createMenus());
 HX.api.runtime.onStartup.addListener(() => void createMenus());
+// Service worker her açılışında da kur: onInstalled/onStartup kaçırılırsa
+// (ör. worker uyandı) menüler kaybolmasın. removeAll() tekrarı güvenle yutar.
+void createMenus();
 
 function panelUrl(targetUrl, referer, title, tabId) {
   const params = new URLSearchParams({ url: targetUrl });
@@ -91,7 +101,7 @@ async function handleDownloadRequest(payload) {
   });
 }
 
-async function broadcastHunter(enabled) {
+async function broadcastToTabs(message) {
   let tabs = [];
   try {
     tabs = await HX.api.tabs.query({});
@@ -102,12 +112,20 @@ async function broadcastHunter(enabled) {
     tabs.map(async (tab) => {
       if (!tab.id || !tab.url || !/^https?:/i.test(tab.url)) return;
       try {
-        await HX.api.tabs.sendMessage(tab.id, { type: "hunter-set", enabled });
+        await HX.api.tabs.sendMessage(tab.id, message);
       } catch (_err) {
         // içerik betiği olmayan sekmeler: yut
       }
     }),
   );
+}
+
+async function broadcastHunter(enabled) {
+  return broadcastToTabs({ type: "hunter-set", enabled });
+}
+
+async function broadcastHover(enabled) {
+  return broadcastToTabs({ type: "hover-set", enabled });
 }
 
 async function toggleHunter(force) {
@@ -262,6 +280,7 @@ HX.api.storage.onChanged.addListener((changes, area) => {
   if (area !== "sync") return;
   if (changes.showPanel) void createMenus();
   if (changes.hunterEnabled) void broadcastHunter(changes.hunterEnabled.newValue === true);
+  if (changes.hoverDownload) void broadcastHover(changes.hoverDownload.newValue === true);
   if (changes.netCapture) void syncNetCapture(changes.netCapture.newValue === true);
 });
 

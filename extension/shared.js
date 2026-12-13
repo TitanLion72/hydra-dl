@@ -10,6 +10,8 @@ const DEFAULT_SETTINGS = {
   // Ağdan medya yakalama: varsayılan KAPALI (gizlilik). Açıkken yalnız
   // medya uzantılı/türlü istekler saklanır.
   netCapture: false,
+  // Hover indirme düğmesi: varsayılan KAPALI (avcı gibi kullanıcı açar).
+  hoverDownload: false,
 };
 
 const HYDRA_TIMEOUT_MS = 4000;
@@ -68,6 +70,7 @@ async function getSettings() {
       hunterEnabled: stored.hunterEnabled === true,
       showPanel: stored.showPanel !== false,
       netCapture: stored.netCapture === true,
+      hoverDownload: stored.hoverDownload === true,
     };
   } catch (_err) {
     return { ...DEFAULT_SETTINGS };
@@ -79,7 +82,7 @@ async function saveSettings(patch) {
   if (patch && patch.port !== undefined) {
     clean.port = normalizePort(patch.port);
   }
-  for (const key of ["askOnDownload", "hunterEnabled", "showPanel", "netCapture"]) {
+  for (const key of ["askOnDownload", "hunterEnabled", "showPanel", "netCapture", "hoverDownload"]) {
     if (patch && patch[key] !== undefined) clean[key] = patch[key] === true;
   }
   try {

@@ -11,6 +11,7 @@ const el = {
   manualUrl: document.getElementById("manual-url"),
   addManual: document.getElementById("add-manual"),
   hunter: document.getElementById("hunter"),
+  hoverDownload: document.getElementById("hover-download"),
   showPanel: document.getElementById("show-panel"),
   port: document.getElementById("port"),
   testPort: document.getElementById("test-port"),
@@ -77,6 +78,7 @@ async function loadTab() {
 async function loadSettings() {
   settings = await H.getSettings();
   el.hunter.checked = settings.hunterEnabled;
+  el.hoverDownload.checked = settings.hoverDownload === true;
   el.showPanel.checked = settings.showPanel;
   el.port.value = String(settings.port);
 }
@@ -133,7 +135,31 @@ el.manualUrl.addEventListener("keydown", (event) => {
 
 el.hunter.addEventListener("change", async () => {
   settings = await H.saveSettings({ hunterEnabled: el.hunter.checked });
-  say(el.hunter.checked ? "Avcı modu açık — sayfada Alt+Shift+D." : "Avcı modu kapalı.", "");
+  if (!el.hunter.checked) {
+    say("Avcı modu kapalı.", "");
+    return;
+  }
+  // "Açık" mesajı gerçeği yansıtsın: uygulama kapalıysa öyle söyle.
+  const online = await refreshHealth();
+  if (online) {
+    say("Avcı modu açık — sayfada Alt+Shift+D.", "ok");
+  } else {
+    say("Avcı ayarı açık ama Hydra DL'ye ulaşılamadı (uygulama kapalı olabilir).", "err");
+  }
+});
+
+el.hoverDownload.addEventListener("change", async () => {
+  settings = await H.saveSettings({ hoverDownload: el.hoverDownload.checked });
+  if (!el.hoverDownload.checked) {
+    say("Hover indirme düğmesi kapalı.", "");
+    return;
+  }
+  const online = await refreshHealth();
+  if (online) {
+    say("Hover indirme düğmesi açık — medya/bağlantı üstüne fare getir.", "ok");
+  } else {
+    say("Hover ayarı açık ama Hydra DL'ye ulaşılamadı (uygulama kapalı olabilir).", "err");
+  }
 });
 
 el.showPanel.addEventListener("change", async () => {
@@ -168,6 +194,7 @@ el.optionsLink.addEventListener("click", () => HX.api.runtime.openOptionsPage())
 HX.api.storage.onChanged.addListener((changes, area) => {
   if (area !== "sync") return;
   if (changes.hunterEnabled) el.hunter.checked = changes.hunterEnabled.newValue === true;
+  if (changes.hoverDownload) el.hoverDownload.checked = changes.hoverDownload.newValue === true;
   if (changes.showPanel) el.showPanel.checked = changes.showPanel.newValue !== false;
   if (changes.port) el.port.value = String(changes.port.newValue);
 });
