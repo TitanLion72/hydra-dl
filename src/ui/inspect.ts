@@ -33,7 +33,23 @@ let probeState: ProbeResult | null = null;
 let probeSelected: string | null = null;
 /** Probe edilen torrent'in dosya listesi ve secimi. */
 let probeFiles: TorrentFile[] | null = null;
+/**
+ * Torrent dosya listesinin durumu. `probeFiles === null` tek başına doğruluk
+ * kaynağı değildir: "henüz yüklenmedi" ile "hepsi seçildi" aynı `undefined`
+ * değerine iniyordu ve İndir, liste gelmeden tüm torrent'i indirebiliyordu.
+ * İndir düğmesi yalnız `loaded` iken etkindir.
+ */
+type ProbeFilesState = "none" | "loading" | "loaded" | "error" | "empty";
+let probeFilesState: ProbeFilesState = "none";
 let probeFilesToken = 0;
+
+const probeDownloadBtn = $<HTMLButtonElement>("#probe-download");
+
+/** Torrent'te liste `loaded` olmadan İndir kapalı; torrent dışı türde açık. */
+function syncProbeDownload() {
+  probeDownloadBtn.disabled =
+    probeState?.kind === "torrent" && probeFilesState !== "loaded";
+}
 let probeCloseTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function closeProbe() {
@@ -117,13 +133,16 @@ export function openProbe(result: ProbeResult, opener: HTMLElement | null = null
   probeFiles = null;
   const token = ++probeFilesToken;
   if (result.kind === "torrent") {
+    probeFilesState = "loading";
     probeFilesBox.hidden = false;
     probeFilesBox.innerHTML = `<p class="hint">${escapeHtml(t("Torrent dosyaları okunuyor… (magnet ise peer beklenir)"))}</p>`;
     void loadTorrentFiles(result.url, token);
   } else {
+    probeFilesState = "none";
     probeFilesBox.hidden = true;
     probeFilesBox.replaceChildren();
   }
+  syncProbeDownload();
 
   probeSheet.hidden = false;
   overlay.hidden = false;
@@ -142,9 +161,14 @@ async function loadTorrentFiles(source: string, token: number) {
     if (token !== probeFilesToken) return;
     probeFiles = listing.files;
     if (listing.files.length === 0) {
-      probeFilesBox.hidden = true;
+      probeFilesState = "empty";
+      probeFilesBox.hidden = false;
+      probeFilesBox.innerHTML = `<p class="hint warn">${escapeHtml(t("Torrent'te indirilecek dosya bulunamadı; İndir kapalı."))}</p>`;
+      syncProbeDownload();
       return;
     }
+    probeFilesState = "loaded";
+    syncProbeDownload();
     if (probeState?.kind === "torrent") {
       const newTotal = listing.files.reduce((sum, f) => sum + f.length, 0);
       const bits: string[] = [];
@@ -160,8 +184,10 @@ async function loadTorrentFiles(source: string, token: number) {
     renderFileList(probeFilesBox, listing.files);
   } catch (err) {
     if (token !== probeFilesToken) return;
+    probeFilesState = "error";
     probeFilesBox.hidden = false;
-    probeFilesBox.innerHTML = `<p class="hint warn">${escapeHtml(tt`Dosya listesi alınamadı: ${String(err)}`)}</p>`;
+    probeFilesBox.innerHTML = `<p class="hint warn">${escapeHtml(tt`Dosya listesi alınamadı: ${String(err)}`)}</p><p class="hint warn">${escapeHtml(t("Dosya listesi alınamadığı için İndir kapalı."))}</p>`;
+    syncProbeDownload();
   }
 }
 
@@ -184,14 +210,28 @@ export function initInspect(d: InspectDeps) {
 
   $("#probe-download").addEventListener("click", async () => {
     if (!probeState) return;
+    // Savunma derinliği: düğme görsel olarak kapalı olsa da erken çıkış.
+    // `files=undefined` yalnız "loaded ve hepsi seçili" durumunda gönderilir;
+    // liste yüklenmeden/hata/boş iken motorun tümünü indirmesi engellenir.
+    if (probeState.kind === "torrent" && probeFilesState !== "loaded") {
+      toast(t("Dosya listesi yüklenmeden indirilemez"), "error");
+      return;
+    }
     const button = $<HTMLButtonElement>("#probe-download");
     button.disabled = true;
     try {
       const format = probeSelected;
-      const files = probeFiles ? selectedIndexes(probeFiles) : undefined;
-      if (probeFiles && probeFiles.every((f) => !f.included)) {
-        toast("En az bir dosya seçmelisin", "error");
-        return;
+      let files: number[] | undefined;
+      if (probeState.kind === "torrent") {
+        if (!probeFiles || probeFiles.length === 0) {
+          toast(t("Dosya listesi yüklenmeden indirilemez"), "error");
+          return;
+        }
+        if (probeFiles.every((f) => !f.included)) {
+          toast("En az bir dosya seçmelisin", "error");
+          return;
+        }
+        files = selectedIndexes(probeFiles);
       }
       await api.add({
         url: probeState.url,
@@ -214,7 +254,7 @@ export function initInspect(d: InspectDeps) {
     } catch (err) {
       toast(String(err), "error");
     } finally {
-      button.disabled = false;
+      syncProbeDownload();
     }
   });
 }

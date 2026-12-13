@@ -420,6 +420,11 @@ export const EN = {
   "İndirme seçenekleri": "Download options",
   "Dosya adı": "File name",
   "İndir": "Download",
+  "Dosya listesi yüklenmeden indirilemez": "Can't download until the file list loads",
+  "Torrent'te indirilecek dosya bulunamadı; İndir kapalı.":
+    "No downloadable files in this torrent; Download is disabled.",
+  "Dosya listesi alınamadığı için İndir kapalı.":
+    "Download is disabled because the file list could not be fetched.",
 
   // --- Yakalama -----------------------------------------------------------
   "yakalama kapalı": "capture off",

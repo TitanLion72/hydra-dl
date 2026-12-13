@@ -484,6 +484,160 @@ export async function check() {
     await page.keyboard.press("Escape");
     await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
 
+    // --- 4b-race. Liste gelmeden Indir kapali (yaris) ----------------------
+    // Mock liste 900 ms gecikir: panel acilisinda Indir disabled olmali ve
+    // click/Enter denemesi bile `api.add` cagirmamali. Liste gelince secim
+    // + Indir calismali (`files=undefined` yalniz loaded+hepsi seciliyken).
+    await page.evaluate(() => {
+      window.__hydraMock.torrentFiles = { delayMs: 900 };
+    });
+    const beforeRace = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.fill("#url-input", TORRENT_URL);
+    await page.click("#probe-btn");
+    await page.waitForSelector("#probe-sheet:not([hidden])", { timeout: 20_000 });
+    check(await page.locator("#probe-download").isDisabled(), "liste yuklenirken Indir kapali");
+    check(
+      (await page.evaluate(() => document.activeElement?.id)) !== "probe-download",
+      "odak Indir dugmesinde degil (data-autofocus kaldirildi)",
+    );
+    check(
+      ((await page.locator("#probe-files").textContent()) ?? "").includes("okunuyor"),
+      "yukleniyor aciklamasi gorunur",
+    );
+    // Disabled dugmeye JS click + odak denemesi + Enter: hicbiri indirmemeli.
+    await page.evaluate(() => {
+      document
+        .querySelector("#probe-download")
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await page.locator("#probe-filename").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(250);
+    check(
+      (await page.evaluate(() => window.__hydraCalls.add.length)) === beforeRace,
+      "liste gelmeden api.add cagrilmadi (click/odak/Enter denemesi)",
+    );
+    check(await page.locator("#probe-sheet").isVisible(), "panel hala acik (yanlislikla indirilmedi)");
+
+    await page.waitForSelector("#probe-files .file-row", { timeout: 20_000 });
+    check(await page.locator("#probe-download").isEnabled(), "liste gelince Indir acildi");
+    await page.evaluate(() => {
+      window.__hydraMock.torrentFiles = null;
+    });
+    await page.locator("#probe-files .file-row").nth(1).locator("input").uncheck();
+    await page.click("#probe-download");
+    await page.waitForFunction((before) => window.__hydraCalls.add.length > before, beforeRace, {
+      timeout: 10_000,
+    });
+    const raceAdd = await page.evaluate(() => window.__hydraCalls.add.at(-1));
+    check(
+      JSON.stringify(raceAdd.files) === JSON.stringify([0, 2]),
+      `liste sonrasi secimle indirildi (${JSON.stringify(raceAdd.files)})`,
+    );
+    await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
+
+    // --- 4b-race-err. Liste hatasinda Indir kapali + aciklama ---------------
+    await page.evaluate(() => {
+      window.__hydraMock.torrentFiles = { error: true };
+    });
+    const beforeErr = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.fill("#url-input", TORRENT_URL);
+    await page.click("#probe-btn");
+    await page.waitForSelector("#probe-sheet:not([hidden])", { timeout: 20_000 });
+    await page.waitForFunction(
+      () =>
+        (document.querySelector("#probe-files")?.textContent ?? "").includes(
+          "Dosya listesi alınamadığı için İndir kapalı",
+        ),
+      null,
+      { timeout: 20_000 },
+    );
+    check(await page.locator("#probe-download").isDisabled(), "liste hatasinda Indir kapali");
+    check(
+      ((await page.locator("#probe-files").textContent()) ?? "").includes("Dosya listesi alınamadı"),
+      "hata aciklamasi gorunur",
+    );
+    await page.evaluate(() => {
+      document
+        .querySelector("#probe-download")
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await page.waitForTimeout(250);
+    check(
+      (await page.evaluate(() => window.__hydraCalls.add.length)) === beforeErr,
+      "hata durumunda api.add cagrilmadi",
+    );
+    await page.evaluate(() => {
+      window.__hydraMock.torrentFiles = null;
+    });
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
+
+    // --- 4b-race-empty. Bos listede Indir kapali + aciklama -----------------
+    await page.evaluate(() => {
+      window.__hydraMock.torrentFiles = { empty: true };
+    });
+    const beforeEmpty = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.fill("#url-input", TORRENT_URL);
+    await page.click("#probe-btn");
+    await page.waitForSelector("#probe-sheet:not([hidden])", { timeout: 20_000 });
+    await page.waitForFunction(
+      () =>
+        (document.querySelector("#probe-files")?.textContent ?? "").includes(
+          "indirilecek dosya bulunamadı",
+        ),
+      null,
+      { timeout: 20_000 },
+    );
+    check(await page.locator("#probe-download").isDisabled(), "bos listede Indir kapali");
+    await page.evaluate(() => {
+      document
+        .querySelector("#probe-download")
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await page.waitForTimeout(250);
+    check(
+      (await page.evaluate(() => window.__hydraCalls.add.length)) === beforeEmpty,
+      "bos listede api.add cagrilmadi",
+    );
+    await page.evaluate(() => {
+      window.__hydraMock.torrentFiles = null;
+    });
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
+
+    // --- 4b-direct. Dogrudan Ekle torrent'te Incele acar --------------------
+    const beforeDirect = await page.evaluate(() => window.__hydraCalls.add.length);
+    const beforeDirectProbe = await page.evaluate(() => window.__hydraCalls.probe.length);
+    await page.fill("#url-input", TORRENT_URL);
+    await page.click("#add-btn");
+    await page.waitForSelector("#probe-sheet:not([hidden])", { timeout: 20_000 });
+    check(
+      (await page.evaluate(() => window.__hydraCalls.add.length)) === beforeDirect,
+      "dogrudan Ekle (magnet) api.add cagirmadi",
+    );
+    check(
+      (await page.evaluate(() => window.__hydraCalls.probe.length)) > beforeDirectProbe,
+      "dogrudan Ekle probe/Incele yoluna gitti",
+    );
+    await page.waitForSelector("#probe-files .file-row", { timeout: 20_000 });
+    check(
+      (await page.locator("#url-input").inputValue()) === TORRENT_URL,
+      "yonlendirmede girdi temizlenmedi",
+    );
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
+
+    await page.fill("#url-input", "https://ornek.test/arsiv.torrent");
+    await page.click("#add-btn");
+    await page.waitForSelector("#probe-sheet:not([hidden])", { timeout: 20_000 });
+    check(
+      (await page.evaluate(() => window.__hydraCalls.add.length)) === beforeDirect,
+      "dogrudan Ekle (.torrent) api.add cagirmadi",
+    );
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
+
     // --- 4b. Toplu ice aktarma --------------------------------------------
     const beforeBulk = await page.evaluate(() => window.__hydraCalls.add.length);
     // Toplu iceri aktarma Secenekler menusunde: once menuyu ac.

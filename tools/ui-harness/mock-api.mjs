@@ -321,6 +321,15 @@ export const api = {
     calls.torrentSources = calls.torrentSources ?? [];
     calls.torrentSources.push(source);
     await wait();
+    // Senaryo parametreleri: `window.__hydraMock.torrentFiles =`
+    // `{ delayMs, error, empty }`. Gecikme, İncele panelinin "liste
+    // gelmeden İndir kapalı mı?" yarışını kanıtlamak içindir.
+    const cfg = window.__hydraMock?.torrentFiles ?? {};
+    if (cfg.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, cfg.delayMs));
+    if (cfg.error) {
+      throw new Error(cfg.error === true ? "mock torrent liste hatası" : String(cfg.error));
+    }
+    if (cfg.empty) return { ...TORRENT_LISTING, files: [] };
     return {
       ...TORRENT_LISTING,
       files: TORRENT_LISTING.files.map((file) => ({ ...file })),

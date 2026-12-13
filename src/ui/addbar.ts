@@ -71,6 +71,16 @@ export async function pickTargetDir(): Promise<boolean> {
   return false;
 }
 
+/**
+ * Girdi açıkça torrent biçiminde mi (`magnet:` ya da `.torrent`)?
+ * Saf yardımcı: bilinmeyen/şüpheli girdide `false` döner, çağıran mevcut
+ * doğrudan ekleme davranışını korur.
+ */
+export function isTorrentSource(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  return v.startsWith("magnet:") || /\.torrent($|[?#])/.test(v);
+}
+
 function setOptionsOpen(open: boolean) {
   optionsPop.hidden = !open;
   optionsBtn.setAttribute("aria-expanded", open ? "true" : "false");
@@ -85,6 +95,14 @@ async function addFromForm() {
   addBtn.classList.add("busy");
   const kind = kindSelect.value;
   try {
+    // Torrent'te doğrudan Ekle, tüm torrent'i sessizce indirmesin: girdi
+    // açıkça torrent ise İncele paneline yönlendir (dosya seçimi orada).
+    // `probe-btn` tıklaması `main.ts`'teki `probeAndOpen` yoludur; tür ve
+    // klasör seçimi tek yerden geçsin diye aynı yol kullanılır.
+    if (isTorrentSource(url)) {
+      document.querySelector<HTMLButtonElement>("#probe-btn")?.click();
+      return;
+    }
     const media = kind === "file" ? false : kind === "media" ? true : undefined;
     // Kisa yoldan ekleme: kullanici format secmezse en iyi kaliteyle iner.
     // Panel istenirse "Seçenekler" düğmesi probe akışını açar.
