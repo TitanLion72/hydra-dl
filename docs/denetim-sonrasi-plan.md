@@ -32,13 +32,13 @@ Her düzeltme, regression testiyle aynı commit'te gelir.
 
 ## Faz 1 — Şikâyet düzeltmeleri
 
-- [ ] İncele yarışı: liste durumu tipli (loading/loaded/error/empty), liste
+- [x] İncele yarışı: liste durumu tipli (loading/loaded/error/empty), liste
       hazır olmadan İndir devre dışı; doğrudan Ekle, torrent'te İncele'ye
       yönlendirsin.
-- [ ] Updater: manuel "Şimdi denetle" düğmesi, son kontrol durumu (hata
+- [x] Updater: manuel "Şimdi denetle" düğmesi, son kontrol durumu (hata
       görünür), atlanan sürümü gösterme yolu; release sonrası artefaktta
       endpoint/pubkey gömülü assert'i.
-- [ ] Eklenti: IDM tarzı hover indirme butonu (ayarlanabilir, varsayılan
+- [x] Eklenti: IDM tarzı hover indirme butonu (ayarlanabilir, varsayılan
       kapalı olabilir — karar: hunter varsayılanı kapalı değişmezi korunur);
       health sessiz hatası her yolda toast; sağ tık menüsüne sayfa bağlamı +
       SW açılışında kurulum onarımı; popup'a netCapture anahtarı.
