@@ -163,6 +163,8 @@ export const EN = {
   "Aynı ağdaki cihazlara aç": "Open to devices on this network",
   "Port": "Port",
   "Erişim token'ı (boş = token yok)": "Access token (empty = no token)",
+  "Uyarı: Web arayüzü açık ve erişim token'ı boş — aynı ağdaki herkes indirmeleri yönetebilir. Token belirle.":
+    "Warning: the web interface is on and the access token is empty — anyone on the same network can manage downloads. Set a token.",
   "HTTPS kullan (kendinden imzalı sertifika)": "Use HTTPS (self-signed certificate)",
   "Torrent motoru açık (magnet + .torrent)": "Torrent engine enabled (magnet + .torrent)",
   "Proxy (isteğe bağlı)": "Proxy (optional)",

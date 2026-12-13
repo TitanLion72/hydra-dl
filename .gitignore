@@ -12,3 +12,9 @@ desktop.ini
 tools/ui-harness/artifacts/
 build/
 .superpowers/
+.env
+.env.*
+*.key
+*.pem
+downloads.json
+downloads.json.bak*

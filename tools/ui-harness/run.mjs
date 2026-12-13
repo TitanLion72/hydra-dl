@@ -980,6 +980,39 @@ export async function check() {
     );
     await shot("03-settings.png");
 
+    // --- H4: kosullu token uyarisi (web acik + token bos) ------------------
+    check(
+      !(await page.locator("#web-token-warning").isVisible()),
+      "H4: token dolu + web acikken uyari gizli (mock token'i)",
+    );
+    await page.fill("#set-web-token", "");
+    check(
+      await page.locator("#web-token-warning").isVisible(),
+      "H4: web acik + token bosken uyari gorunur",
+    );
+    check(
+      ((await page.locator("#web-token-warning").textContent()) ?? "").includes("Token belirle"),
+      "H4: uyari metni dogru",
+    );
+    await page.fill("#set-web-token", "ev2026");
+    check(
+      !(await page.locator("#web-token-warning").isVisible()),
+      "H4: token dolunca uyari kaybolur",
+    );
+    await page.fill("#set-web-token", "");
+    await page.locator("label.switch:has(#set-web)").click();
+    check(
+      !(await page.locator("#web-token-warning").isVisible()),
+      "H4: web kapaliyken token bos olsa da uyari gizli",
+    );
+    await page.locator("label.switch:has(#set-web)").click();
+    check(
+      await page.locator("#web-token-warning").isVisible(),
+      "H4: web tekrar acilinca uyari geri gelir",
+    );
+    // Sonraki kaydetme akisi mock varsayilaniyla devam etmeli.
+    await page.fill("#set-web-token", expected.webToken);
+
     // --- Dil: seçim anında uygulanır, sayfa yenilenmez ---------------------
     check(
       (await page.locator("#set-language").inputValue()) === expected.language,

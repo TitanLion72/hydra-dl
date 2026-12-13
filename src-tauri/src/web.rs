@@ -805,6 +805,29 @@ fn webapp_dir(state: &AppState) -> PathBuf {
     pick_webapp_dir(&candidates).unwrap_or_else(|| cwd.join("webapp"))
 }
 
+/// Statik web arayüzü için CSP. `webapp/index.html`/`app.js` inline betik
+/// kullanmaz (yalnız `./app.js` modülü + `./styles.css`); bu yüzden script'e
+/// `'unsafe-inline'` **verilmez**. `style-src`'e `unsafe-inline` bırakıldı:
+/// `app.js` ilerleme çubuğu/`overflow` için `element.style` yazar.
+pub const STATIC_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+
+/// Statik yanıtlara güvenlik başlıkları (H6): MIME koklamayı kapat, çerçevele,
+/// CSP uygula.
+pub fn add_static_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(STATIC_CSP),
+    );
+}
+
 fn content_type_for(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("") {
         "html" => "text/html; charset=utf-8",
@@ -871,15 +894,19 @@ fn serve_static(state: &AppState, requested: &str) -> Response {
         }
     }
     match std::fs::read(&candidate) {
-        Ok(bytes) => Response::builder()
-            .status(StatusCode::OK)
-            .header(
-                header::CONTENT_TYPE,
-                content_type_for(candidate.to_string_lossy().as_ref()),
-            )
-            .header(header::CACHE_CONTROL, "no-cache")
-            .body(Body::from(bytes))
-            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        Ok(bytes) => {
+            let mut response = Response::builder()
+                .status(StatusCode::OK)
+                .header(
+                    header::CONTENT_TYPE,
+                    content_type_for(candidate.to_string_lossy().as_ref()),
+                )
+                .header(header::CACHE_CONTROL, "no-cache")
+                .body(Body::from(bytes))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            add_static_security_headers(response.headers_mut());
+            response
+        }
         Err(err) => error_response(StatusCode::NOT_FOUND, format!("okunamadı: {err}")),
     }
 }
@@ -960,12 +987,120 @@ fn needs_token(path: &str, webapp_root: &FsPath) -> bool {
     }
 }
 
+/// Authority'den host kısmını ayırır (portu atar). IPv6 köşeli ayraçlı
+/// biçimde (`[::1]:6790`) ayraç içindeki adres host'tur; köşesiz IPv6 veya
+/// tek noktalıda ilk `:` port ayırır. Geçersiz biçimde `None`.
+fn host_part(authority: &str) -> Option<&str> {
+    let authority = authority.trim();
+    if authority.is_empty() {
+        return None;
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let after = &rest[end + 1..];
+        // Ayraçtan sonra ya hiç port yok ya da yalnız `:port` gelmeli.
+        if !after.is_empty()
+            && !(after.starts_with(':')
+                && after[1..].chars().all(|c| c.is_ascii_digit())
+                && !after[1..].is_empty())
+        {
+            return None;
+        }
+        return Some(&rest[..end]);
+    }
+    // Köşesiz tek IPv6 bütün olarak IP olabilir; önce onu dene.
+    if authority.parse::<IpAddr>().is_ok() {
+        return Some(authority);
+    }
+    let name = authority.split(':').next()?;
+    // Port kısmı (`:` sonrası) yalnız rakam içerebilir; aksi geçersizdir.
+    if let Some((_, port)) = authority.split_once(':') {
+        if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+    }
+    Some(name)
+}
+
+fn ipv4_is_local(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 127 // 127.0.0.0/8 loopback
+        || o[0] == 10 // 10.0.0.0/8 private
+        || (o[0] == 172 && (16..=31).contains(&o[1])) // 172.16.0.0/12 private
+        || (o[0] == 192 && o[1] == 168) // 192.168.0.0/16 private
+        || (o[0] == 169 && o[1] == 254) // 169.254.0.0/16 link-local
+}
+
+fn ipv6_is_local(ip: std::net::Ipv6Addr) -> bool {
+    if ip.is_loopback() {
+        return true;
+    }
+    let seg = ip.segments();
+    // fe80::/10 link-local, fc00::/7 unique-local.
+    (seg[0] & 0xffc0) == 0xfe80 || (seg[0] & 0xfe00) == 0xfc00 || {
+        // IPv4-mapped (::ffff:a.b.c.d): gömülü adres yerel mi?
+        seg[0] == 0
+            && seg[1] == 0
+            && seg[2] == 0
+            && seg[3] == 0
+            && seg[4] == 0
+            && seg[5] == 0xffff
+            && ipv4_is_local(std::net::Ipv4Addr::new(
+                (seg[6] >> 8) as u8,
+                seg[6] as u8,
+                (seg[7] >> 8) as u8,
+                seg[7] as u8,
+            ))
+    }
+}
+
+/// Host kısmı (port atılmış, köşeli ayraçsız) yerel/LAN adlarından biri mi?
+/// `lan`: `lan_addresses()` çıktısı gibi makinenin gerçek adresleri; birebir
+/// eşleşme de kabul edilir (ör. genel IP'ye bağlı makine).
+pub fn host_part_trusted(host_part: &str, lan: &[String]) -> bool {
+    let name = host_part.trim().trim_end_matches('.').to_ascii_lowercase();
+    if name.is_empty() {
+        return false;
+    }
+    if let Ok(ip) = name.parse::<IpAddr>() {
+        let local = match ip {
+            IpAddr::V4(v4) => ipv4_is_local(v4),
+            IpAddr::V6(v6) => ipv6_is_local(v6),
+        };
+        if local {
+            return true;
+        }
+        return lan.iter().any(|a| {
+            a.trim()
+                .trim_matches(|c| c == '[' || c == ']')
+                .eq_ignore_ascii_case(&name)
+        });
+    }
+    if name == "localhost" || name.ends_with(".local") {
+        return true;
+    }
+    lan.iter().any(|a| a.trim().eq_ignore_ascii_case(&name))
+}
+
+/// Host allowlist'i (H2): yalnız yerel/LAN host kabul edilir. Bilinmeyen
+/// genel ad (DNS rebinding'de saldırganın `evil.com`'u) reddedilir.
+pub fn host_allowed(host: &str, lan: &[String]) -> bool {
+    match host_part(host) {
+        Some(part) => host_part_trusted(part, lan),
+        None => false,
+    }
+}
+
 /// `Origin` başlığı bu sunucu için kabul edilebilir mi?
 ///
 /// Tarayıcı `Origin`'i sayfa tarafından değiştirilemez; bu yüzden rastgele bir
 /// web sitesinin `fetch("http://127.0.0.1:6712/add", ...)` çağrısı (localhost
 /// CSRF) burada durur. Eklenti (`chrome-extension://`, `moz-extension://`) ve
 /// tarayıcı dışı istemciler (Origin yok) serbesttir.
+///
+/// H2 (DNS rebinding): aynı-authority tek başına yetmez — saldırgan kendi
+/// alan adını `127.0.0.1`'e çözerse `Origin == Host` olabilir. Bu yüzden
+/// Host ayrıca allowlist'ten geçmeli (`host_allowed`); genel ad reddedilir.
 pub fn origin_allowed(origin: Option<&str>, host: Option<&str>) -> bool {
     let Some(origin) = origin.map(str::trim).filter(|o| !o.is_empty()) else {
         // Origin yok: curl, eklenti arka planı, Tauri arayüzü.
@@ -997,7 +1132,13 @@ pub fn origin_allowed(origin: Option<&str>, host: Option<&str>) -> bool {
     let Some(host) = host.map(str::trim).filter(|h| !h.is_empty()) else {
         return false;
     };
-    origin_authority.eq_ignore_ascii_case(host)
+    if !origin_authority.eq_ignore_ascii_case(host) {
+        return false;
+    }
+    // H2: aynı-authority yetmez; Host yerel/LAN olmalı (rebinding koruması).
+    // Önce LAN listesi olmadan dene (127.0.0.1/localhost/private yaygın yol);
+    // tutmazsa makinenin gerçek adresleriyle birebir eşleşmeye bak.
+    host_allowed(host, &[]) || host_allowed(host, &lan_addresses())
 }
 
 fn origin_guard(
@@ -1691,6 +1832,127 @@ mod tests {
         ));
         // Host yoksa http(s) kaynagi guvenilmez.
         assert!(!origin_allowed(Some("http://127.0.0.1:6712"), None));
+    }
+
+    /// H2: DNS rebinding — saldırgan alan adı `Origin == Host` olsa bile
+    /// Host allowlist'ten geçemez (genel ad reddedilir).
+    #[test]
+    fn origin_dns_rebinding_ve_genel_host_reddedilir() {
+        // Rebinding: evil.com 127.0.0.1'e çözülür; Origin ve Host aynı ama genel ad.
+        assert!(!origin_allowed(
+            Some("http://evil.com:6712"),
+            Some("evil.com:6712")
+        ));
+        assert!(!origin_allowed(Some("https://evil.com"), Some("evil.com")));
+        assert!(!origin_allowed(
+            Some("http://8.8.8.8:6790"),
+            Some("8.8.8.8:6790")
+        ));
+        assert!(!origin_allowed(
+            Some("http://sub.evil.com:6790"),
+            Some("sub.evil.com:6790")
+        ));
+        // Sahte ".local" öneki değil gerçek son ek gerekir.
+        assert!(!origin_allowed(
+            Some("http://evil.local.evil.com:6790"),
+            Some("evil.local.evil.com:6790")
+        ));
+    }
+
+    #[test]
+    fn host_allowlist_yerel_ve_lan_kabul_eder() {
+        for iyi in [
+            "localhost",
+            "localhost:6790",
+            "LOCALHOST:6790",
+            "127.0.0.1:6712",
+            "127.5.0.1:6712",
+            "[::1]:6790",
+            "::1",
+            "10.0.0.5:6790",
+            "172.16.0.9:6790",
+            "172.31.255.255:6790",
+            "192.168.1.10:6790",
+            "169.254.1.2:6790",
+            "fe80::1",
+            "[fe80::1]:6790",
+            "fd00::1",
+            "[::ffff:192.168.1.10]:6790",
+            "nas.local:6790",
+            "mask.localin.local",
+        ] {
+            assert!(host_allowed(iyi, &[]), "kabul etmeli: {iyi}");
+        }
+        for kotu in [
+            "evil.com",
+            "evil.com:6790",
+            "8.8.8.8",
+            "8.8.8.8:6790",
+            "172.32.0.1:6790", // 172.16/12 disi
+            "192.169.1.1:6790",
+            "11.0.0.1:6790",
+            "[2001:4860:4860::8888]:6790",
+            "localhost.evil.com:6790",
+            "evillocal",
+            "evil.local.evil.com",
+            "",
+            "[::1",
+            "[::1]293",
+            "host:abc",
+            "host:",
+        ] {
+            assert!(!host_allowed(kotu, &[]), "reddetmeli: {kotu}");
+        }
+        // LAN adresiyle birebir eşleşme (genel IP'deki makine) kabul edilir.
+        let lan = vec!["203.0.113.5".to_string()];
+        assert!(host_allowed("203.0.113.5:6790", &lan));
+        assert!(!host_allowed("203.0.113.6:6790", &lan));
+        // origin_allowed üzerinden de LAN/private/localhost akışı aynen çalışır.
+        assert!(origin_allowed(
+            Some("http://localhost:6790"),
+            Some("localhost:6790")
+        ));
+        assert!(origin_allowed(
+            Some("http://[::1]:6790"),
+            Some("[::1]:6790")
+        ));
+        assert!(origin_allowed(
+            Some("http://nas.local:6790"),
+            Some("nas.local:6790")
+        ));
+        // Eklenti şeması yolu değişmedi: Host'a bakmadan kabul.
+        assert!(origin_allowed(
+            Some("chrome-extension://abcdefghijklmnop"),
+            Some("evil.com:6712")
+        ));
+    }
+
+    /// H6: statik yanıt güvenlik başlıkları.
+    #[test]
+    fn statik_yanit_guvenlik_basliklari_tasir() {
+        let mut headers = HeaderMap::new();
+        add_static_security_headers(&mut headers);
+        assert_eq!(
+            headers
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            headers.get("x-frame-options").and_then(|v| v.to_str().ok()),
+            Some("DENY")
+        );
+        let csp = headers
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .expect("CSP olmali");
+        assert!(csp.contains("default-src 'self'"), "CSP: {csp}");
+        assert!(csp.contains("frame-ancestors 'none'"), "CSP: {csp}");
+        assert!(csp.contains("script-src 'self'"), "script self: {csp}");
+        assert!(
+            !csp.contains("script-src 'self' 'unsafe-inline'"),
+            "inline script CSP'de olmamali: {csp}"
+        );
     }
 
     #[test]

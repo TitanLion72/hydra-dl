@@ -48,6 +48,10 @@ Bu kurallar `AGENTS.md`'de bağlayıcıdır; ihlal eden PR birleştirilmez.
    denetlenir: aynı köken + tarayıcı eklentisi şemaları. `null`/`data:`/`file:` reddedilir.
    **İki sunucu da** (`127.0.0.1:6712` yakalama + `0.0.0.0:6790` web) `with_origin_guard`
    kullanır — yakalama sunucusu token'sız olduğu için asıl CSRF riski oradaydı.
+   Aynı köken tek başına yetmez: DNS rebinding'de saldırganın alan adı `127.0.0.1`'e
+   çözülürse `Origin == Host` olabilir. Bu yüzden Host ayrıca allowlist'tendir
+   (`host_allowed`): `localhost`, loopback/private/link-local IP, `.local` ad veya
+   `lan_addresses()` ile birebir eşleşen adres; genel ad reddedilir.
 4. **Token karşılaştırması sabit zamanlı** (`token_matches`): `==` erken çıkış yapıp
    yanıt süresinden doğru token'ın öneki sızdırılabiliyordu. Token yalnız `[A-Za-z0-9]`,
    en fazla 64 karakter; URL'de taşınabilir (QR) ama loglanmaz.
@@ -66,6 +70,10 @@ Bu kurallar `AGENTS.md`'de bağlayıcıdır; ihlal eden PR birleştirilmez.
    yıkıcı bayraklar varsayılan `false`.
 10. **Bağımlılık hijyeni.** Yeni crate/npm paketi eklendiğinde gerekçe PR'da yazılır;
     `cargo audit` ve `npm audit` kırmızıysa düzeltme aynı PR'da gelir.
+11. **TLS doğrulaması her zaman açık.** yt-dlp çağrılarında `--no-check-certificates`
+    kullanılmaz (gerekçesiz eklenmişti, kaldırıldı); sertifika hatası görünür olur.
+12. **Statik yanıt başlıkları.** Statik dosyalar `X-Content-Type-Options: nosniff`,
+    `X-Frame-Options: DENY` ve CSP (`script-src 'self'`, inline betik yok) ile döner.
 
 ## Otomatik kontroller (CI)
 
@@ -139,7 +147,8 @@ Düzeltilenler (artık burada değil): `rust/command-line-injection` (`yt-dlp`'y
 ## Bilinen sınırlar (kabul edilmiş risk)
 
 - Web sunucusu LAN'a açılabilir; **token boşsa ağdaki herkes erişir**. Bu bilinçli bir
-  kolaylık tercihidir, arayüz uyarı gösterir ve varsayılan olarak web sunucusu **kapalıdır**.
+  kolaylık tercihidir; ayarların web bölümünde web açık + token boşken koşullu kırmızı
+  uyarı gösterilir ve varsayılan olarak web sunucusu **kapalıdır**.
 - Token URL sorgusunda taşınabilir (QR ile eşleştirme); bu yüzden **HTTPS açık** olması
   önerilir: ayarlardan açılınca token trafiği şifrelenir.
 - **HTTPS kendinden imzalıdır** (`src-tauri/src/tls.rs`): trafik şifrelenir ama sertifika
@@ -149,4 +158,10 @@ Düzeltilenler (artık burada değil): `rust/command-line-injection` (`yt-dlp`'y
   `<app_data>/tls/key.pem` altında, yalnız kullanıcı hesabı erişebilir; repoya girmez.
 - Yakalama sunucusu (`127.0.0.1:6712`) **HTTP kalır**: yalnız loopback'e bağlanır, ağa
   çıkmaz; eklenti oraya `127.0.0.1` üzerinden erişir.
+- **Eklenti kimliği pinlenemez (bilinen sınırlama).** Manifest'te `key` yoktur; Chrome
+  unpacked eklenti kimliği kurulum yolundan türediği için makineden makineye değişir,
+  Firefox `moz-extension://` kökeni de kurulum/profil başına üretilir. Bu yüzden Origin
+  kontrolü eklenti şemasını (`chrome-extension://` vb.) kimlik ayırt etmeden kabul eder.
+  Risk azaltımı: yakalama sunucusu yalnız loopback'te dinler ve ayar yazma yollarını
+  içermez (`capture_router`).
 - Torrent motoru DHT'ye katılır (P2P doğası gereği). Kullanıcı ayarlardan kapatabilir.

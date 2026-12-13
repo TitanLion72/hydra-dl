@@ -63,6 +63,20 @@ const setWeb = $<HTMLInputElement>("#set-web");
 const setWebPort = $<HTMLInputElement>("#set-web-port");
 const setWebToken = $<HTMLInputElement>("#set-web-token");
 const setWebTls = $<HTMLInputElement>("#set-web-tls");
+const webTokenWarning = $("#web-token-warning");
+
+/** H4: web açık + (etkili) token boşsa kırmızı uyarı. Token yalnız
+ *  `[A-Za-z0-9]` saklanabildiği için boşluk/işaretler de boş sayılır. */
+function refreshWebTokenWarning() {
+  const effectiveToken = setWebToken.value.trim().replace(/[^A-Za-z0-9]/g, "");
+  const show = setWeb.checked && effectiveToken.length === 0;
+  webTokenWarning.hidden = !show;
+  if (show) {
+    webTokenWarning.textContent = t(
+      "Uyarı: Web arayüzü açık ve erişim token'ı boş — aynı ağdaki herkes indirmeleri yönetebilir. Token belirle.",
+    );
+  }
+}
 const setTorrent = $<HTMLInputElement>("#set-torrent");
 const webUrl = $<HTMLInputElement>("#web-url");
 const qrRow = $("#qr-row");
@@ -142,6 +156,7 @@ function bindSettingsForm(source: Settings, appInfo: AppInfo | null) {
   setWebPort.value = String(source.webPort);
   setWebToken.value = source.webToken;
   setWebTls.checked = source.webTls;
+  refreshWebTokenWarning();
   setTorrent.checked = source.torrentEnabled;
   const web = appInfo?.web;
   const scheme = source.webTls ? "https" : "http";
@@ -415,10 +430,14 @@ export function initSettings(d: SettingsDeps) {
   overlay.addEventListener("click", closeSettings);
   saveSettingsBtn.addEventListener("click", () => void saveSettings());
 
+  setWeb.addEventListener("change", refreshWebTokenWarning);
+  setWebToken.addEventListener("input", refreshWebTokenWarning);
+
   $("#gen-token").addEventListener("click", () => {
     const bytes = new Uint8Array(6);
     crypto.getRandomValues(bytes);
     setWebToken.value = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    refreshWebTokenWarning();
   });
 
   $("#copy-web").addEventListener("click", async () => {

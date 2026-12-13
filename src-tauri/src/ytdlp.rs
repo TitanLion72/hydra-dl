@@ -549,7 +549,8 @@ pub async fn list_formats(binary: &std::path::Path, url: &str) -> Result<YtdlpIn
         "--no-warnings",
         "--no-playlist",
         "--skip-download",
-        "--no-check-certificates",
+        // NOT: TLS dogrulamasi her zaman acik (H7). `--no-check-certificates`
+        // gerekcesiz eklenmisti; gecmis yok, hata gorunur olmali.
         // URL pozisyonel: `--` olmadan `-` ile baslayan deger secenek sayilirdi.
         END_OF_OPTIONS,
         url,
@@ -750,7 +751,8 @@ fn build_args(
     // Format URL ise (HLS varyanti) dogrudan onu indir.
     if let Some(format) = format.filter(|f| !f.is_empty()) {
         if format.starts_with("http://") || format.starts_with("https://") {
-            args.push("--no-check-certificates".into());
+            // NOT (H7): TLS dogrulamasi acik kalir; sertifika hatasi sessizce
+            // yutulmaz.
             args.push(END_OF_OPTIONS.into());
             args.push(format.to_string());
             args.push("-P".into());
@@ -1313,6 +1315,11 @@ mod tests {
         );
         assert!(args.contains(&"https://cdn/x/1080.m3u8".to_string()));
         assert!(!args.contains(&"-f".to_string()));
+        // H7: format URL dalinda da TLS dogrulamasi kapanmaz.
+        assert!(
+            !args.contains(&"--no-check-certificates".to_string()),
+            "TLS dogrulamasi her zaman acik olmali"
+        );
         assert_eq!(args.last().unwrap(), "%(id)s.%(ext)s");
     }
 
