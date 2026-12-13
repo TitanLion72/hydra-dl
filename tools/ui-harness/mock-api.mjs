@@ -381,6 +381,16 @@ export const api = {
     if (/\.m3u8($|\?)/i.test(url)) {
       return { ...HLS_PROBE_RESULT, url, finalUrl: url };
     }
+    // Yedek aday: panelin yeniden probe ile güncellendiği ayırt edilsin.
+    if (url.startsWith("https://yedek.example.org/")) {
+      return {
+        ...PROBE_RESULT,
+        url,
+        finalUrl: url,
+        title: "Yedek kaynak — belgesel",
+        filename: "yedek-video.mp4",
+      };
+    }
     return { ...PROBE_RESULT, url, finalUrl: PROBE_RESULT.finalUrl };
   },
   pause: async (id) => {

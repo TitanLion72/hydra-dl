@@ -63,8 +63,21 @@ function syncProbeDownload() {
     probeState?.kind === "torrent" && probeFilesState !== "loaded";
 }
 let probeCloseTimer: ReturnType<typeof setTimeout> | null = null;
+/**
+ * Paneli ilk açan öğe. Adaydan yeniden probe edilince `openProbe` opener'sız
+ * çağrılır; odak dönüşü ilk açana kalmalı, o an odaklanan aday düğmesine değil.
+ */
+let probeOpener: HTMLElement | null = null;
+/**
+ * Aday yeniden-probe yarışı: yeni tıklama ya da panel kapanışı sayacı artırır;
+ * geç gelen yanıt paneli yeniden açmaz/güncellemez.
+ */
+let candidateProbeToken = 0;
+let candidateProbing = false;
 
 export function closeProbe() {
+  candidateProbeToken += 1;
+  candidateProbing = false;
   closeModal(probeSheet);
   probeSheet.classList.remove("open");
   probeCloseTimer = setTimeout(() => {
@@ -85,6 +98,7 @@ export function syncProbeDir(value: string) {
 }
 
 export function openProbe(result: ProbeResult, opener: HTMLElement | null = null) {
+  if (opener) probeOpener = opener;
   probeState = result;
   probeSelected = result.formats[0]?.id ?? null;
   probeTitle.textContent = result.title || t("İndirme seçenekleri");
@@ -128,7 +142,7 @@ export function openProbe(result: ProbeResult, opener: HTMLElement | null = null
       `<details class="candidates"><summary>Diğer kaynaklar (${result.candidates.length})</summary>${result.candidates
         .map(
           (candidate) =>
-            `<div class="candidate"><span>${escapeHtml(candidate.label)}</span><code title="${escapeAttr(candidate.url)}">${escapeHtml(shortenUrl(candidate.url))}</code></div>`,
+            `<button type="button" class="candidate" data-candidate-url="${escapeAttr(candidate.url)}" data-candidate-kind="${escapeAttr(candidate.kind)}"><span>${escapeHtml(candidate.label)}</span><code title="${escapeAttr(candidate.url)}">${escapeHtml(shortenUrl(candidate.url))}</code></button>`,
         )
         .join("")}</details>`,
     );
@@ -163,7 +177,40 @@ export function openProbe(result: ProbeResult, opener: HTMLElement | null = null
     probeCloseTimer = null;
   }
   requestAnimationFrame(() => probeSheet.classList.add("open"));
-  openModal(probeSheet, opener);
+  openModal(probeSheet, opener ?? probeOpener);
+}
+
+/**
+ * "Diğer kaynaklar" adayına tıklanınca o adresle yeniden probe eder. Panel
+ * açık kalır; `openProbe` başlık/formatları ve torrent dosya durumunu (Faz 1a
+ * makinesi: `loading` + İndir kapalı) yeni sonuca göre tazeler.
+ */
+async function reprobeCandidate(button: HTMLButtonElement) {
+  if (candidateProbing) return;
+  const url = button.dataset.candidateUrl ?? "";
+  const kind = button.dataset.candidateKind ?? "";
+  if (!url) return;
+  const token = ++candidateProbeToken;
+  candidateProbing = true;
+  const candidateButtons = () =>
+    probeExtra.querySelectorAll<HTMLButtonElement>("button[data-candidate-url]");
+  for (const b of candidateButtons()) b.disabled = true;
+  try {
+    // `main.ts` akışındaki media bayrağı eşlemesi: medya adayında açıkça
+    // `true`, dosya adayında `false`, öbür türlerde (hls/dash/torrent…)
+    // otomatik algılama (`undefined`).
+    const result = await api.probe(url, kind === "media" ? true : kind === "file" ? false : undefined);
+    if (token !== candidateProbeToken) return;
+    openProbe(result, probeOpener);
+  } catch (err) {
+    if (token !== candidateProbeToken) return;
+    toast(String(err), "error");
+  } finally {
+    if (token === candidateProbeToken) {
+      candidateProbing = false;
+      for (const b of candidateButtons()) b.disabled = false;
+    }
+  }
 }
 
 /** Probe penceresi icin torrent dosya listesini getirir. */
@@ -214,6 +261,15 @@ export function initInspect(d: InspectDeps) {
     for (const row of probeFormats.querySelectorAll(".format-row")) {
       row.classList.toggle("selected", row.contains(input));
     }
+  });
+
+  // Adaylar gerçek <button>: tıklama + klavye (odak/Enter/Space) aynı yolu izler.
+  probeExtra.addEventListener("click", (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>(
+      "button[data-candidate-url]",
+    );
+    if (!button || button.disabled) return;
+    void reprobeCandidate(button);
   });
 
   $("#probe-close").addEventListener("click", closeProbe);

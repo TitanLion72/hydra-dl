@@ -338,6 +338,72 @@ export async function check() {
     check(probeCall?.url === PROBE_URL, "probe cagrisi dogru URL ile gitti");
     await shot("02-probe.png");
 
+    // --- 2a. Diger kaynaklar: aday tiklanabilir, yeniden probe eder ---------
+    // Aday satirlari gercek <button>: fare tiklamasi paneli ayni akisla
+    // (`api.probe` + `openProbe`) aday adresiyle tazeler; klavye Enter da ayni.
+    await page.click("#probe-extra .candidates summary");
+    const candidateRows = page.locator("#probe-extra .candidates .candidate");
+    check((await candidateRows.count()) === 2, `aday satiri sayisi 2 (${await candidateRows.count()})`);
+    check(
+      await candidateRows.nth(1).evaluate((el) => el.tagName === "BUTTON"),
+      "aday satiri gercek <button> (klavye erisilebilir)",
+    );
+    check(
+      ((await candidateRows.nth(1).textContent()) ?? "").includes("Yedek kaynak"),
+      "aday etiketi aynen gorunuyor",
+    );
+    const beforeCandidateProbe = await page.evaluate(() => window.__hydraCalls.probe.length);
+    await candidateRows.nth(1).click();
+    await page.waitForFunction(
+      (before) => window.__hydraCalls.probe.length > before,
+      beforeCandidateProbe,
+      { timeout: 10_000 },
+    );
+    const candidateProbe = await page.evaluate(() => window.__hydraCalls.probe.at(-1));
+    check(
+      candidateProbe?.url === "https://yedek.example.org/video.mp4",
+      `aday probe dogru URL ile gitti (${candidateProbe?.url})`,
+    );
+    check(candidateProbe?.media === true, "aday probe media bayragiyla gitti (kind=media)");
+    await page.waitForFunction(
+      () => (document.querySelector("#probe-title")?.textContent ?? "").includes("Yedek kaynak"),
+      null,
+      { timeout: 10_000 },
+    );
+    check(true, "panel basligi yeni probe sonucuyla guncellendi");
+    check(
+      (await page.locator("#probe-filename").inputValue()) === "yedek-video.mp4",
+      "panel dosya adi yeni probe sonucuyla guncellendi",
+    );
+    check(
+      ((await page.locator("#probe-sub").textContent()) ?? "").includes("yedek.example.org"),
+      "panel alt basligi yeni kaynagin sunucusunu gosteriyor",
+    );
+    check(await page.locator("#probe-sheet").isVisible(), "aday probe sonrasi panel acik kaldi");
+    await shot("02a-probe-candidate.png");
+
+    // Klavye: aday dugmesine odak + Enter ayni yeniden probe yolunu calistirir.
+    await page.click("#probe-extra .candidates summary");
+    const beforeCandidateKey = await page.evaluate(() => window.__hydraCalls.probe.length);
+    await page.locator("#probe-extra .candidates .candidate").first().focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(
+      (before) => window.__hydraCalls.probe.length > before,
+      beforeCandidateKey,
+      { timeout: 10_000 },
+    );
+    const keyProbe = await page.evaluate(() => window.__hydraCalls.probe.at(-1));
+    check(
+      keyProbe?.url === "https://cdn.example.com/video.mp4",
+      `klavye Enter aday probe dogru URL ile gitti (${keyProbe?.url})`,
+    );
+    await page.waitForFunction(
+      () => (document.querySelector("#probe-title")?.textContent ?? "").includes("Örnek video"),
+      null,
+      { timeout: 10_000 },
+    );
+    check(true, "klavye yolu paneli ilk kaynaga geri getirdi");
+
     // --- 2b. Inceleme penceresi gercek bir modal ---------------------------
     // Sadece gorunur bir kutu degil: `role=dialog`, `aria-modal`, basliga
     // bagli isim, odak tuzagi ve arkada `inert`. Ekran okuyucu ve klavye

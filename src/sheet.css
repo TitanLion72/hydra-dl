@@ -242,6 +242,15 @@
   justify-content: space-between;
   gap: 12px;
   padding: 6px 0;
+  /* Gerçek <button>: tarayıcı varsayılanını sıfırla (satır görünümü aynı kalsın). */
+  background: none;
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+  font: inherit;
+  text-align: left;
+  width: 100%;
+  cursor: pointer;
   border-top: 1px solid var(--line);
   font-size: 11.5px;
   color: var(--muted-2);
