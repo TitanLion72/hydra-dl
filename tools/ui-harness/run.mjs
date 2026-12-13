@@ -1431,6 +1431,319 @@ export async function check() {
       "liste artik sanal degil",
     );
 
+    // --- 6i. Tür filtresi + çip aria-pressed -------------------------------
+    check(
+      (await page.getAttribute("#filters", "role")) === null,
+      "filtre kabinda yarim tablist rolu yok",
+    );
+    check(
+      (await page.getAttribute("#filters button[data-filter='all']", "aria-pressed")) === "true" &&
+        (await page.getAttribute("#filters button[data-filter='done']", "aria-pressed")) === "false",
+      "cipler aria-pressed ile isaretli",
+    );
+    check(
+      ((await page.getAttribute("#url-input", "aria-label")) ?? "").length > 0,
+      "#url-input aria-label tasiyor",
+    );
+
+    await page.selectOption("#kind-filter", "torrent");
+    await page.waitForFunction(() => document.querySelectorAll("#list .row").length === 2, null, {
+      timeout: 10_000,
+    });
+    ok("tur filtresi Torrent: yalniz 2 torrent kaydi");
+    await page.selectOption("#kind-filter", "media");
+    await page.waitForFunction(() => document.querySelectorAll("#list .row").length === 1, null, {
+      timeout: 10_000,
+    });
+    ok("tur filtresi Medya: yalniz medya kaydi");
+    await page.selectOption("#kind-filter", "file");
+    await page.waitForFunction(() => document.querySelectorAll("#list .row").length === 2, null, {
+      timeout: 10_000,
+    });
+    ok("tur filtresi Dosya: yalniz http kayitlari");
+    // Durum + tur birlikte uygulanir: Dosya + Biten -> bos.
+    await page.click("#filters button[data-filter='done']");
+    await page.waitForSelector("#empty:not([hidden])", { timeout: 10_000 });
+    check(
+      (await page.getAttribute("#filters button[data-filter='done']", "aria-pressed")) === "true",
+      "durum cipi arka planda aria-pressed guncellendi",
+    );
+    await page.click("#filters button[data-filter='all']");
+    await page.selectOption("#kind-filter", "all");
+    await page.waitForFunction(() => document.querySelectorAll("#list .row").length === 5, null, {
+      timeout: 10_000,
+    });
+    ok("tur+durum filtreleri sifirlaninca liste geri geldi");
+
+    // --- 6i-torrent. .torrent dosya secici -> Incele -------------------------
+    const probeCountBeforePick = await page.evaluate(() => window.__hydraCalls.probe.length);
+    await page.evaluate(() => {
+      globalThis.__hydraDialog = { open: "C:\\Users\\ornek\\ornek.torrent" };
+    });
+    await page.click("#torrent-btn");
+    await page.waitForSelector("#probe-sheet:not([hidden])", { timeout: 20_000 });
+    await page.waitForSelector("#probe-files .file-row", { timeout: 20_000 });
+    check(
+      (await page.locator("#url-input").inputValue()) === "C:\\Users\\ornek\\ornek.torrent",
+      "secilen .torrent yolu URL alanina yazildi",
+    );
+    const pickProbe = await page.evaluate(() => window.__hydraCalls.probe.at(-1));
+    check(
+      pickProbe?.url === "C:\\Users\\ornek\\ornek.torrent",
+      `secilen yol probe'a gitti (${pickProbe?.url})`,
+    );
+    check((await page.locator("#probe-files .file-row").count()) === 3, "Incele torrent dosya listesini acti");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
+
+    // Iptal sessizdir: yeni probe yok, panel acilmaz, alan korunur.
+    await page.evaluate(() => {
+      globalThis.__hydraDialog = { open: null };
+    });
+    await page.click("#torrent-btn");
+    await page.waitForTimeout(400);
+    check(
+      (await page.evaluate(() => window.__hydraCalls.probe.length)) === probeCountBeforePick + 1,
+      "iptalde ek probe cagrilmadi",
+    );
+    check(await page.locator("#probe-sheet").isHidden(), "iptalde Incele acilmadi");
+
+    // --- 6j. Detay paneli: canli guncelleme + eylemler ----------------------
+    page.on("dialog", async (dialog) => {
+      await dialog.accept();
+    });
+    const httpRow = page.locator('#list .row[data-id="dl-http-1"]');
+    await httpRow.locator(".name").click();
+    await page.waitForSelector("#detail-panel:not([hidden])", { timeout: 10_000 });
+    check(await page.locator("#detail-pause").isVisible(), "indirilen kayitta Duraklat gorunur");
+    check(!(await page.locator("#detail-open").isVisible()), "bitmemis kayitta Dosyayi ac gizli");
+    await shot("06-detail-live.png");
+
+    // Canli: boyut + bu indirmeye ozel hiz limiti + baslama zamani + parca ozeti.
+    await page.evaluate(() => {
+      const items = window.__hydraMock.downloads.map((i) => ({ ...i }));
+      const it = items.find((i) => i.id === "dl-http-1");
+      it.downloadedBytes = 500000000;
+      it.speedLimitKbps = 256;
+      it.notBefore = "2027-01-15T08:00:00.000Z";
+      window.__hydraMock.pushCustom(items);
+    });
+    await page.waitForFunction(
+      () => (document.querySelector("#detail-meta")?.textContent ?? "").includes("256 KB/s"),
+      null,
+      { timeout: 10_000 },
+    );
+    const liveMeta = (await page.locator("#detail-meta").textContent()) ?? "";
+    check(liveMeta.includes("2027"), `canli kayit baslama zamanini gosterdi`);
+    check(liveMeta.includes("1/4"), `segment ozeti canli guncellendi ('${liveMeta.replace(/\s+/g, " ").slice(0, 120)}')`);
+    check(liveMeta.includes("477 MB"), "boyut canli guncellendi (500.000.000 bayt = 477 MB)");
+
+    // Durum completed olunca eylemler de canli degisir.
+    await page.evaluate(() => {
+      const items = window.__hydraMock.downloads.map((i) => ({ ...i }));
+      const it = items.find((i) => i.id === "dl-http-1");
+      it.status = "completed";
+      it.filePath = `${it.dir}\\belgesel-4k.mp4`;
+      window.__hydraMock.pushCustom(items);
+    });
+    await page.waitForFunction(
+      () => document.querySelector("#detail-open")?.style.display !== "none",
+      null,
+      { timeout: 10_000 },
+    );
+    check(await page.locator("#detail-open").isVisible(), "completed olunca Dosyayi ac gorundu");
+    check(!(await page.locator("#detail-pause").isVisible()), "completed olunca Duraklat gizlendi");
+    check(
+      ((await page.locator("#detail-remove").textContent()) ?? "").includes("Dosyayla birlikte sil"),
+      "completed kayitta sil dugmesi dosya silmeyi oneriyor",
+    );
+
+    const openBefore = await page.evaluate(() => window.__hydraCalls.openDownload.length);
+    await page.click("#detail-open");
+    await page.waitForFunction((b) => window.__hydraCalls.openDownload.length > b, openBefore, {
+      timeout: 10_000,
+    });
+    ok("detaydan Dosyayi ac cagrildi");
+    const revealBefore = await page.evaluate(() => window.__hydraCalls.revealDownload.length);
+    await page.click("#detail-reveal");
+    await page.waitForFunction((b) => window.__hydraCalls.revealDownload.length > b, revealBefore, {
+      timeout: 10_000,
+    });
+    ok("detaydan Klasorde goster cagrildi");
+
+    // Kayit listeden dusunce panel kapanmadan eksik durumunu gosterir.
+    await page.evaluate(() => {
+      window.__hydraMock.pushCustom(window.__hydraMock.downloads.filter((i) => i.id !== "dl-http-1"));
+    });
+    await page.waitForFunction(
+      () => (document.querySelector("#detail-title")?.textContent ?? "").includes("Kayıt bulunamadı"),
+      null,
+      { timeout: 10_000 },
+    );
+    check(await page.locator("#detail-panel").isVisible(), "kayit silinincede panel acik kaldi");
+    check(!(await page.locator("#detail-copy").isVisible()), "eksik durumda eylemler gizli");
+
+    await page.evaluate(() => window.__hydraMock.pushList());
+    await page.waitForFunction(
+      () => (document.querySelector("#detail-title")?.textContent ?? "") === "belgesel-4k.mp4",
+      null,
+      { timeout: 10_000 },
+    );
+    ok("kayit geri gelince panel yeniden boyaniyor");
+
+    // Retry + swarm bilgi satirlari ve Duraklat eylemi.
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#detail-panel", { state: "hidden", timeout: 10_000 });
+    const retryRow2 = page.locator('#list .row[data-id="dl-retry-5"]');
+    await retryRow2.locator(".name").click();
+    await page.waitForSelector("#detail-panel:not([hidden])", { timeout: 10_000 });
+    const retryMeta = (await page.locator("#detail-meta").textContent()) ?? "";
+    check(retryMeta.includes("Yeniden deneniyor 3/5"), `detay retry satirini gosterdi`);
+    check(retryMeta.includes("0/2"), "detay segment ozetini gosterdi (hicbiri tam degil)");
+    const pauseBeforeDetail = await page.evaluate(() => window.__hydraCalls.pause.length);
+    await page.click("#detail-pause");
+    await page.waitForFunction((b) => window.__hydraCalls.pause.length > b, pauseBeforeDetail, {
+      timeout: 10_000,
+    });
+    ok("detaydan Duraklat cagrildi");
+
+    // URL kopyalama (pano stub'i).
+    await page.evaluate(() => {
+      window.__hydraCopied = null;
+      navigator.clipboard.writeText = async (txt) => {
+        window.__hydraCopied = txt;
+      };
+    });
+    await page.click("#detail-copy");
+    await page.waitForFunction(() => window.__hydraCopied !== null, null, { timeout: 10_000 });
+    check(
+      (await page.evaluate(() => window.__hydraCopied)) === "https://yavas.example.com/arsiv.iso",
+      "detaydan URL kopyalandi",
+    );
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#detail-panel", { state: "hidden", timeout: 10_000 });
+
+    // Swarm satiri (torrent kaydi).
+    await torrentRow.locator(".name").click();
+    await page.waitForSelector("#detail-panel:not([hidden])", { timeout: 10_000 });
+    const swarmMeta = (await page.locator("#detail-meta").textContent()) ?? "";
+    check(swarmMeta.includes("12 peer"), `detay swarm satirini gosterdi ('${swarmMeta.replace(/\s+/g, " ").slice(0, 140)}')`);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#detail-panel", { state: "hidden", timeout: 10_000 });
+
+    // Detaydan silme: completed'da onay + deleteFile=true deseni.
+    const doneRow = page.locator('#list .row[data-id="dl-torrent-2"]');
+    await doneRow.locator(".name").click();
+    await page.waitForSelector("#detail-panel:not([hidden])", { timeout: 10_000 });
+    const removeBefore = await page.evaluate(() => window.__hydraCalls.remove.length);
+    await page.click("#detail-remove");
+    await page.waitForFunction((b) => window.__hydraCalls.remove.length > b, removeBefore, {
+      timeout: 10_000,
+    });
+    const removeCall = await page.evaluate(() => window.__hydraCalls.remove.at(-1));
+    check(
+      removeCall.id === "dl-torrent-2" && removeCall.deleteFile === true,
+      `detaydan silme onayli dosya silme istedi (${JSON.stringify(removeCall)})`,
+    );
+    await page.waitForSelector("#detail-panel", { state: "hidden", timeout: 10_000 });
+    ok("detaydan silince panel kapandi");
+
+    // --- 6k. Detay klavye ile acilir + odak acana doner -----------------------
+    const nameLocator = torrentRow.locator(".name");
+    check((await nameLocator.getAttribute("tabindex")) === "0", "satir adi klavyeyle odaklanabilir");
+    check((await nameLocator.getAttribute("role")) === "button", "satir adi button rolu tasiyor");
+    await nameLocator.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#detail-panel:not([hidden])", { timeout: 10_000 });
+    check(
+      (await page.evaluate(() => document.activeElement?.id)) === "detail-close",
+      "klavyeyle acilinca odak panel basligina gitti",
+    );
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#detail-panel", { state: "hidden", timeout: 10_000 });
+    const focusBack = await page.evaluate(() => {
+      const a = document.activeElement;
+      return { inRow: a?.closest?.(".row")?.dataset?.id ?? "", cls: a?.className ?? "" };
+    });
+    check(
+      focusBack.inRow === "dl-torrent-4" && focusBack.cls.includes("name"),
+      `kapaninca odak satir adina dondu (${focusBack.inRow}/${focusBack.cls})`,
+    );
+    await nameLocator.focus();
+    await page.keyboard.press("Space");
+    await page.waitForSelector("#detail-panel:not([hidden])", { timeout: 10_000 });
+    ok("Space ile de detay aciliyor");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#detail-panel", { state: "hidden", timeout: 10_000 });
+
+    // --- 6l. Ayarlar gercek modal: odak tuzu + inert + odak donusu ------------
+    await page.click("#settings-btn");
+    await page.waitForSelector("#settings-drawer:not([hidden])", { timeout: 10_000 });
+    check((await page.getAttribute("#settings-drawer", "role")) === "dialog", "ayarlar role=dialog");
+    check((await page.getAttribute("#settings-drawer", "aria-modal")) === "true", "ayarlar aria-modal");
+    check(
+      (await page.getAttribute("#settings-drawer", "aria-labelledby")) === "settings-title",
+      "ayarlar aria-labelledby ile bagli",
+    );
+    check(
+      await page.evaluate(() => document.querySelector(".app")?.hasAttribute("inert") === true),
+      "ayarlar acikken arka plan inert",
+    );
+    check(
+      await page.evaluate(() => document.activeElement?.closest("#settings-drawer") !== null),
+      "ayarlar acilinca odak iceride",
+    );
+    const drawerEdges = () =>
+      page.evaluate(() => {
+        const sheet = document.querySelector("#settings-drawer");
+        const nodes = sheet
+          ? [...sheet.querySelectorAll("button, input, select, textarea, summary, a[href]")].filter(
+              (el) => el.getClientRects().length > 0 && !el.disabled,
+            )
+          : [];
+        const active = document.activeElement;
+        return {
+          firstId: nodes[0]?.id ?? "",
+          lastId: nodes.at(-1)?.id ?? "",
+          activeIsFirst: nodes[0] !== null && active === nodes[0],
+          activeIsLast: nodes.at(-1) !== null && active === nodes.at(-1),
+        };
+      });
+    const dEdges = await drawerEdges();
+    await page.evaluate(() => {
+      const sheet = document.querySelector("#settings-drawer");
+      const nodes = [...sheet.querySelectorAll("button, input, select, textarea, summary, a[href]")].filter(
+        (el) => el.getClientRects().length > 0 && !el.disabled,
+      );
+      nodes.at(-1)?.focus();
+    });
+    await page.keyboard.press("Tab");
+    check(
+      (await drawerEdges()).activeIsFirst,
+      `ayarlar Tab son ogeden (${dEdges.lastId}) ilk ogeye (${dEdges.firstId}) dolasti`,
+    );
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#settings-drawer", { state: "hidden", timeout: 10_000 });
+    check(
+      (await page.evaluate(() => document.activeElement?.id)) === "settings-btn",
+      "ayarlar kapaninca odak acan dugmeye dondu",
+    );
+    check(
+      await page.evaluate(() => document.querySelector(".app")?.hasAttribute("inert") === false),
+      "ayarlar kapaninca inert kalkti",
+    );
+
+    // --- 6m. Secenekler popover'i Esc ile kapanir + odak doner ----------------
+    await page.click("#options-btn");
+    await page.waitForSelector("#options-pop:not([hidden])", { timeout: 10_000 });
+    await page.locator("#opt-speed").focus();
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#options-pop", { state: "hidden", timeout: 10_000 });
+    check(
+      (await page.evaluate(() => document.activeElement?.id)) === "options-btn",
+      "popover Esc ile kapandi, odak tetik dugmesinde",
+    );
+
     // --- 6h. Güncelleme şeridi ---------------------------------------------
     // Eklenti sahte; davranış `__hydraUpdater` (sayfa yenilemede localStorage
     // üzerinden taşınır). Kontrol açılıştan 3 sn sonra çalışır.

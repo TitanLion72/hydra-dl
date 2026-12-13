@@ -17,6 +17,7 @@ import {
 } from "../updater";
 import { $ } from "./dom";
 import { formatBytes, formatUptime } from "./format";
+import { closeModal, openModal } from "./modal";
 import { toast } from "./toast";
 import { updateHooks } from "./updatestrip";
 
@@ -164,7 +165,7 @@ function bindSettingsForm(source: Settings, appInfo: AppInfo | null) {
   refreshUpdateCheckUi();
 }
 
-export async function openSettings() {
+export async function openSettings(opener?: HTMLElement | null) {
   if (!deps) return;
   // Çekmece **hemen** açılır; alanlar veri gelince dolar. Böylece yavaş bir
   // arka uç çağrısı (ör. yt-dlp sürüm kontrolü) arayüzü kilitlemez.
@@ -177,6 +178,11 @@ export async function openSettings() {
   }
   overlay.hidden = false;
   drawer.hidden = false;
+  // Modal deseni: role/aria-modal/odak tuzağı/inert + kapanışta odak dönüşü.
+  openModal(
+    drawer,
+    opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null),
+  );
   requestAnimationFrame(() => drawer.classList.add("open"));
 
   saveSettingsBtn.disabled = true;
@@ -196,6 +202,7 @@ export async function openSettings() {
 }
 
 export function closeSettings() {
+  closeModal(drawer);
   drawer.classList.remove("open");
   overlay.hidden = true;
   setTimeout(() => {
@@ -397,8 +404,12 @@ export function initSettings(d: SettingsDeps) {
     toast(t("Atlanan sürüm gösterilecek — bir sonraki kontrolde şerit çıkar"), "info");
   });
 
-  $("#settings-btn").addEventListener("click", () => void openSettings());
-  $("#capture-pill").addEventListener("click", () => void openSettings());
+  $("#settings-btn").addEventListener("click", (event) =>
+    void openSettings(event.currentTarget as HTMLElement),
+  );
+  $("#capture-pill").addEventListener("click", (event) =>
+    void openSettings(event.currentTarget as HTMLElement),
+  );
   $("#settings-close").addEventListener("click", closeSettings);
   $("#cancel-settings").addEventListener("click", closeSettings);
   overlay.addEventListener("click", closeSettings);

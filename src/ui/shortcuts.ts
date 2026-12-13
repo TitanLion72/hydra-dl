@@ -2,6 +2,7 @@
 import type { Download } from "../api";
 import { $ } from "./dom";
 import { bulkIsOpen, closeBulk, openBulk } from "./bulk";
+import { closeOptions, optionsIsOpen } from "./addbar";
 import { closeDetail, detailIsOpen } from "./detail";
 import { closeProbe, probeIsOpen } from "./inspect";
 import { resetRows, syncRowChecks } from "./list";
@@ -44,6 +45,10 @@ export function initShortcuts(deps: ShortcutsDeps) {
         return;
       }
       if (!drawer.hidden) closeSettings();
+      if (optionsIsOpen()) {
+        closeOptions();
+        return;
+      }
       if (document.activeElement === searchInput && searchInput.value.length > 0) {
         searchInput.value = "";
         clearQuery();

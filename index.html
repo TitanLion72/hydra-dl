@@ -42,7 +42,8 @@
         <form id="add-form" autocomplete="off">
           <div class="url-field">
             <svg viewBox="0 0 24 24" class="url-icon"><path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11.4 4.53"/><path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07l1.42-1.42"/></svg>
-            <input id="url-input" type="text" placeholder="Bağlantıyı yapıştır — dosya ya da video sayfası" spellcheck="false" />
+            <input id="url-input" type="text" aria-label="Bağlantı adresi" placeholder="Bağlantıyı yapıştır — dosya ya da video sayfası" spellcheck="false" />
+            <button type="button" class="ghost mini" id="torrent-btn" title=".torrent dosyası seç">.torrent</button>
             <button type="button" class="ghost mini" id="paste-btn" title="Panodan yapıştır">Yapıştır</button>
           </div>
 
@@ -120,13 +121,19 @@
         <p class="add-hint" id="add-hint">İpucu: tarayıcı eklentisiyle bağlantıları tek tıkla buraya gönder.</p>
       </section>
 
-      <section class="toolbar">        <div class="filters" id="filters" role="tablist">
-          <button class="chip active" data-filter="all">Tümü <b id="count-all">0</b></button>
-          <button class="chip" data-filter="active">Aktif <b id="count-active">0</b></button>
-          <button class="chip" data-filter="queued">Bekleyen <b id="count-queued">0</b></button>
-          <button class="chip" data-filter="done">Biten <b id="count-done">0</b></button>
-          <button class="chip" data-filter="failed">Sorunlu <b id="count-failed">0</b></button>
+      <section class="toolbar">        <div class="filters" id="filters">
+          <button class="chip active" data-filter="all" aria-pressed="true">Tümü <b id="count-all">0</b></button>
+          <button class="chip" data-filter="active" aria-pressed="false">Aktif <b id="count-active">0</b></button>
+          <button class="chip" data-filter="queued" aria-pressed="false">Bekleyen <b id="count-queued">0</b></button>
+          <button class="chip" data-filter="done" aria-pressed="false">Biten <b id="count-done">0</b></button>
+          <button class="chip" data-filter="failed" aria-pressed="false">Sorunlu <b id="count-failed">0</b></button>
         </div>
+        <select id="kind-filter" title="Tür filtresi" aria-label="Tür filtresi">
+          <option value="all">Tümü</option>
+          <option value="torrent">Torrent</option>
+          <option value="media">Medya</option>
+          <option value="file">Dosya</option>
+        </select>
         <div class="toolbar-right">
           <label class="search-field" title="Geçmişte ara (Ctrl+F)">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -176,7 +183,7 @@
 
     <aside class="drawer" id="settings-drawer" hidden aria-label="Ayarlar">
       <header class="drawer-head">
-        <h2>Ayarlar</h2>
+        <h2 id="settings-title">Ayarlar</h2>
         <button class="ghost icon-only" id="settings-close" title="Kapat">✕</button>
       </header>
       <div class="drawer-body">
@@ -185,7 +192,7 @@
           <label class="field">
             <span>Klasör</span>
             <div class="row-inline">
-              <input id="set-dir" type="text" spellcheck="false" />
+              <input id="set-dir" type="text" spellcheck="false" data-autofocus />
               <button class="ghost mini" type="button" id="browse-btn">Gözat</button>
             </div>
           </label>
@@ -477,6 +484,11 @@
         </section>
       </div>
       <footer class="detail-foot">
+        <button class="ghost" id="detail-pause" hidden>Duraklat</button>
+        <button class="ghost" id="detail-open" hidden>Dosyayı aç</button>
+        <button class="ghost" id="detail-reveal" hidden>Klasörde göster</button>
+        <button class="ghost" id="detail-copy" hidden>URL kopyala</button>
+        <button class="ghost danger" id="detail-remove" hidden>Listeden çıkar</button>
         <button class="primary" id="detail-apply" hidden>Uygula</button>
       </footer>
     </aside>

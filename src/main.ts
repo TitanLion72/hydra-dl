@@ -19,7 +19,7 @@ import { $ } from "./ui/dom";
 import { toast } from "./ui/toast";
 import { scheduleScrollRender, syncRowChecks } from "./ui/list";
 import { renderSelectionBar, runBulk } from "./ui/selection";
-import { openDetail } from "./ui/detail";
+import { openDetail, refreshDetail } from "./ui/detail";
 import { initInspect, openProbe } from "./ui/inspect";
 import { initBulk } from "./ui/bulk";
 import { initToolbar, render, visibleDownloads } from "./ui/toolbar";
@@ -133,7 +133,8 @@ list.addEventListener("click", async (event) => {
     const row = target.closest<HTMLElement>(".row");
     const id = row?.dataset.id;
     const item = id ? downloads.find((d) => d.id === id) : undefined;
-    if (item) openDetail(item);
+    const opener = target.closest<HTMLElement>(".name") ?? row?.querySelector<HTMLElement>(".name") ?? null;
+    if (item) openDetail(item, opener);
     return;
   }
   const row = button.closest<HTMLElement>(".row");
@@ -170,7 +171,7 @@ list.addEventListener("click", async (event) => {
         break;
       case "files": {
         const item = downloads.find((d) => d.id === id);
-        if (item) openDetail(item);
+        if (item) openDetail(item, button);
         break;
       }
     }
@@ -262,6 +263,7 @@ async function bootstrap() {
   await Promise.all([    onDownloads((items) => {
       downloads = items;
       render();
+      refreshDetail(downloads);
     }),
     onNotice((notice) => toast(notice.message, notice.level)),
     onYtdlpInstall(renderInstallProgress),
@@ -270,6 +272,7 @@ async function bootstrap() {
   try {
     downloads = await api.list();
     render();
+    refreshDetail(downloads);
   } catch (err) {
     toast(tt`Liste alınamadı: ${String(err)}`, "error");
   }

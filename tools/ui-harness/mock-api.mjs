@@ -473,6 +473,12 @@ window.__hydraMock = {
     listHandler(DOWNLOADS.map((item) => ({ speedLimitKbps: null, notBefore: null, ...item })));
     return true;
   },
+  /** Senaryonun ürettiği listeyi olay üzerinden gönderir (canlı detay testi). */
+  pushCustom: (items) => {
+    if (!listHandler) return false;
+    listHandler(items.map((item) => ({ speedLimitKbps: null, notBefore: null, ...item })));
+    return true;
+  },
   /**
    * Sanal liste testi: `count` kayıt gönderir (200+ senaryosu).
    * Durumlar karışık ki toplu işlem uygunluğu da denenebilsin.

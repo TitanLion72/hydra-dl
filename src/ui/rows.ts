@@ -139,7 +139,7 @@ export function createRow(item: Download, selection: ReadonlySet<string>): RowRe
     <div class="type-icon"></div>
     <div class="row-main">
       <div class="row-top">
-        <span class="name"></span>
+        <span class="name" tabindex="0" role="button" aria-label="Ayrıntıları göster"></span>
         <span class="badge"></span>
       </div>
       <div class="row-sub">
@@ -156,6 +156,14 @@ export function createRow(item: Download, selection: ReadonlySet<string>): RowRe
       <span class="speed"></span>
       <div class="actions"></div>
     </div>`;
+
+  // Klavye: ad odaklanabilir; Enter/Space liste tıklamasını tetikler (aynı yol).
+  const nameEl = root.querySelector(".name") as HTMLElement;
+  nameEl.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    nameEl.click();
+  });
 
   const refs: RowRefs = {
     root,

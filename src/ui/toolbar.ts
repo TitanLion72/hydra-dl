@@ -8,6 +8,7 @@ import { renderList, resetRows } from "./list";
 import { toast } from "./toast";
 
 export type Filter = "all" | "active" | "queued" | "done" | "failed";
+export type KindFilter = "all" | "torrent" | "media" | "file";
 export type Sort = "new" | "old" | "name" | "size" | "status";
 
 const SORT_KEY = "hydra.sort";
@@ -20,6 +21,7 @@ export interface ToolbarDeps {
 
 let deps: ToolbarDeps | null = null;
 let filter: Filter = "all";
+let kindFilter: KindFilter = "all";
 let query = "";
 let sort: Sort = readSort();
 
@@ -28,6 +30,7 @@ const throughput = $("#throughput");
 const filters = $("#filters");
 const searchInput = $<HTMLInputElement>("#search-input");
 const sortSelect = $<HTMLSelectElement>("#sort-select");
+const kindFilterSelect = document.querySelector<HTMLSelectElement>("#kind-filter");
 
 function readSort(): Sort {
   try {
@@ -56,8 +59,22 @@ function queryMatches(item: Download): boolean {
   return haystack.includes(needle);
 }
 
+function kindMatches(item: Download): boolean {
+  switch (kindFilter) {
+    case "torrent":
+      return item.kind === "torrent";
+    case "media":
+      return item.kind === "media" || item.kind === "hls" || item.kind === "dash";
+    case "file":
+      return item.kind === "http";
+    default:
+      return true;
+  }
+}
+
 function matches(item: Download): boolean {
   if (!queryMatches(item)) return false;
+  if (!kindMatches(item)) return false;
   switch (filter) {
     case "all":
       return true;
@@ -185,9 +202,17 @@ export function initToolbar(d: ToolbarDeps) {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-filter]");
     if (!button) return;
     filter = button.dataset.filter as Filter;
-    for (const chip of filters.querySelectorAll("button")) {
-      chip.classList.toggle("active", chip === button);
+    for (const chip of filters.querySelectorAll<HTMLButtonElement>("button")) {
+      const active = chip === button;
+      chip.classList.toggle("active", active);
+      chip.setAttribute("aria-pressed", active ? "true" : "false");
     }
+    resetRows();
+    render();
+  });
+
+  kindFilterSelect?.addEventListener("change", () => {
+    kindFilter = kindFilterSelect.value as KindFilter;
     resetRows();
     render();
   });

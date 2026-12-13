@@ -211,6 +211,39 @@ function setOptionsOpen(open: boolean) {
   optionsBtn.setAttribute("aria-expanded", open ? "true" : "false");
 }
 
+/** Seçenekler popover'ı açık mı? (Esc yönlendirmesi için) */
+export function optionsIsOpen(): boolean {
+  return !optionsPop.hidden;
+}
+
+/** Popover'ı kapatır ve odağı tetik düğmesine döndürür (Esc yolu). */
+export function closeOptions() {
+  setOptionsOpen(false);
+  optionsBtn.focus();
+}
+
+/**
+ * Diskteki `.torrent` dosyasını seçtirir; iptal sessiz çıkıştır.
+ * Seçilen yol URL alanına yazılır ve İncele (`probeAndOpen`) akışına verilir.
+ */
+export async function pickTorrentFile(): Promise<boolean> {
+  try {
+    const picked = await open({
+      multiple: false,
+      filters: [{ name: "Torrent", extensions: ["torrent"] }],
+      title: t(".torrent dosyası seç"),
+    });
+    if (typeof picked === "string" && picked.trim()) {
+      urlInput.value = picked.trim();
+      document.querySelector<HTMLButtonElement>("#probe-btn")?.click();
+      return true;
+    }
+  } catch {
+    toast(t(".torrent dosyası seçilemedi"), "error");
+  }
+  return false;
+}
+
 async function addFromForm() {
   if (!deps) return;
   const url = urlInput.value.trim();
@@ -294,6 +327,8 @@ export function initAddBar(d: AddBarDeps) {
     event.preventDefault();
     void addFromForm();
   });
+
+  $("#torrent-btn").addEventListener("click", () => void pickTorrentFile());
 
   $("#bulk-btn").addEventListener("click", () => {
     setOptionsOpen(false);
