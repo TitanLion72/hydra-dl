@@ -5,6 +5,11 @@
 //   node tools/release.mjs 0.9.0 --dry-run            # hicbir seyi degistirmez, plani basar
 //   node tools/release.mjs 0.9.0 --notes "..."        # gercek yayin
 //   node tools/release.mjs 0.9.0 --key <anahtar.dosyasi>
+//   node tools/release.mjs 0.9.0 --ci                  # GitHub Actions modu:
+//       anahtar+parola env'den (TAURI_SIGNING_PRIVATE_KEY[ _PASSWORD],
+//       TAURI_SIGNING_PUBLIC_KEY); surum dosyalari zaten eslesmis olmali
+//       (tag akisi); commit/tag/push/gh-release adimlari ATLATILIR —
+//       workflow release'i kendisi acar (bkz. .github/workflows/release.yml).
 //
 // Anahtar varsayilan olarak `%USERPROFILE%\.tauri\hydra-dl-updater.key` dosyasindan
 // okunur; parola **yalniz** terminalden gizli sorulur (bayrak/env ile verilmez).
@@ -255,6 +260,7 @@ async function withUpdaterConfig(keyPubPath, run) {
 
 async function main() {
   const dryRun = flag("dry-run");
+  const ci = flag("ci");
   const version = firstPositional();
   const next = parseVersion(version);
   if (!next) {
@@ -277,6 +283,12 @@ async function main() {
     );
   }
   const currentParsed = parseVersion(current);
+  if (ci && current !== version) {
+    throw new Error(
+      `--ci modunda surum dosyalari zaten ${version} olmali (tag akisi); bulunan: ${current}. ` +
+        "Once surumu yerelde artirip commit+tag yap, sonra tag'i push et.",
+    );
+  }
   if (!isGreater(next, currentParsed)) {
     throw new Error(`yeni surum mevcut surumden buyuk olmali (${current} -> ${version})`);
   }
@@ -296,7 +308,17 @@ async function main() {
 
   console.log(`[release] surum: ${current} -> ${version}${dryRun ? " (KURU KOSU)" : ""}`);
 
-  const notes = await notesFor(version, `v${current}`);
+  // CI'da current == version (tag'li ağaç): önceki sürüm, version'a ait
+  // olmayan en yeni etikettir; yerelde bump öncesi current etiketidir.
+  let previousTag = `v${current}`;
+  if (ci) {
+    const tags = (await runCapture("git", ["tag", "--sort=-v:refname", "-l", "v*"]))
+      .split("\n")
+      .map((t) => t.trim())
+      .filter(Boolean);
+    previousTag = tags.find((t) => t !== `v${version}`) ?? previousTag;
+  }
+  const notes = await notesFor(version, previousTag);
   const updateEndpoint = `https://github.com/${REPO}/releases/latest/download/latest.json`;
   console.log(`[release] guncelleme adresi: ${updateEndpoint}`);
   console.log(`[release] imza anahtari: ${keyPath}${(await exists(keyPath)) ? "" : " (YOK)"}`);
@@ -340,34 +362,65 @@ async function main() {
     return;
   }
 
-  // --- 2. Surum numarasini uc dosyaya yaz -----------------------------------
-  for (const entry of sources) {
-    const updated = entry.write(entry.text, version);
-    if (updated === entry.text) throw new Error(`${entry.file}: surum yazilamadi`);
-    await writeFile(path.join(ROOT, entry.file), updated, "utf8");
-    console.log(`[release] ${entry.file}: ${entry.current} -> ${version}`);
+  // --- 2. Surum numarasini uc dosyaya yaz (CI'da atlanir: tag'li agac) -------
+  if (ci) {
+    console.log(`[release][ci] surum dosyalari zaten ${version} (yazma atlandi)`);
+  } else {
+    for (const entry of sources) {
+      const updated = entry.write(entry.text, version);
+      if (updated === entry.text) throw new Error(`${entry.file}: surum yazilamadi`);
+      await writeFile(path.join(ROOT, entry.file), updated, "utf8");
+      console.log(`[release] ${entry.file}: ${entry.current} -> ${version}`);
+    }
   }
 
-  // --- 4. Anahtar + parola (yalniz gizli terminal girisinden) ----------------
-  if (!(await exists(keyPath))) {
-    throw new Error(
-      `imza anahtari yok: ${keyPath}\n` +
-        "  Once uret: npm.cmd run tauri signer generate -- -w %USERPROFILE%\\.tauri\\hydra-dl-updater.key",
-    );
-  }
-  const keyContents = await readFile(keyPath, "utf8");
-  if (!keyContents.trim()) throw new Error(`anahtar dosyasi bos: ${keyPath}`);
-  const password = await askPassword("[release] imza anahtari parolasi (gizli): ");
-  if (!password) {
-    console.warn("[release] UYARI: anahtar parolasiz; parola korumali anahtar onerilir.");
+  // --- 4. Anahtar + parola ---------------------------------------------------
+  // Yerel mod: dosyadan + gizli terminal sorusu (TTY zorunlu, bayrak/env yok).
+  // CI modu: her şey env'den (secret'lar) — TTY yok, dosya yok.
+  let keyContents;
+  let password;
+  let keyPubPath;
+  if (ci) {
+    keyContents = (process.env.TAURI_SIGNING_PRIVATE_KEY ?? "").trim();
+    password = process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "";
+    const pubkeyEnv = (process.env.TAURI_SIGNING_PUBLIC_KEY ?? "").trim();
+    if (!keyContents) {
+      throw new Error(
+        "[ci] TAURI_SIGNING_PRIVATE_KEY secret'i yok. Repo secret'larina anahtar dosyasinin ICERIGINI ekle.",
+      );
+    }
+    if (!password) {
+      throw new Error("[ci] TAURI_SIGNING_PRIVATE_KEY_PASSWORD secret'i yok.");
+    }
+    if (!pubkeyEnv) {
+      throw new Error(
+        "[ci] TAURI_SIGNING_PUBLIC_KEY secret'i yok (.pub dosyasinin icerigi; public anahtar, risk yok).",
+      );
+    }
+    keyPubPath = path.join(process.env.TEMP ?? homedir(), "hydra-ci.pub");
+    await writeFile(keyPubPath, `${pubkeyEnv}\n`, "utf8");
+    console.log("[release][ci] anahtar/parola env'den alindi");
+  } else {
+    if (!(await exists(keyPath))) {
+      throw new Error(
+        `imza anahtari yok: ${keyPath}\n` +
+          "  Once uret: npm.cmd run tauri signer generate -- -w %USERPROFILE%\\.tauri\\hydra-dl-updater.key",
+      );
+    }
+    keyContents = await readFile(keyPath, "utf8");
+    if (!keyContents.trim()) throw new Error(`anahtar dosyasi bos: ${keyPath}`);
+    password = await askPassword("[release] imza anahtari parolasi (gizli): ");
+    if (!password) {
+      console.warn("[release] UYARI: anahtar parolasiz; parola korumali anahtar onerilir.");
+    }
+    keyPubPath = `${keyPath}.pub`;
+    if (!(await exists(keyPubPath))) {
+      throw new Error(`public key bulunamadi: ${keyPubPath} (anahtar uretilirken olusur)`);
+    }
   }
 
   // --- 5. Imzali paket ------------------------------------------------------
   console.log("[release] derleme: npm run tauri build (imzali)");
-  const keyPubPath = `${keyPath}.pub`;
-  if (!(await exists(keyPubPath))) {
-    throw new Error(`public key bulunamadi: ${keyPubPath} (anahtar uretilirken olusur)`);
-  }
   await withUpdaterConfig(keyPubPath, () =>
     runStream(NPM, ["run", "tauri", "build"], {
       TAURI_SIGNING_PRIVATE_KEY: keyContents,
@@ -421,6 +474,16 @@ async function main() {
   await writeFile(notesPath, `${notes}\n`, "utf8");
   console.log(`[release] manifest yazildi: ${manifestPath}`);
   console.log(`[release] indirme adresi: ${downloadUrl}`);
+
+  if (ci) {
+    // CI akışı release'i kendisi açar; commit/tag/push/gh bu betiğin işi değil.
+    console.log("[release][ci] artefaktlar hazir (workflow release'i acar):");
+    console.log(`  exe      : ${exePath}`);
+    console.log(`  sig      : ${sigPath}`);
+    console.log(`  manifest : ${manifestPath}`);
+    console.log(`  notes    : ${notesPath}`);
+    return;
+  }
 
   // --- 7. Commit + tag + push ----------------------------------------------
   await runCapture("git", ["add", ...VERSION_FILES.map((entry) => entry.file), "src-tauri/Cargo.lock"]);

@@ -1,0 +1,92 @@
+name: Release
+
+# İmzali Windows yayını (exe + .sig + latest.json) GitHub release olarak.
+#
+# Akış: surumu yerelde artir + commit + tag ("vX.Y.Z") + tag'i push et;
+# bu workflow tag'deki agactan imzali paketi derleyip release'i acar.
+# Surum dosyalari tag anindaki degerleriyle eslesmeli (release.mjs --ci
+# bunu assert eder). Anahtar/parola repo secret'larindadir:
+#   TAURI_SIGNING_PRIVATE_KEY        (anahtar dosyasinin icerigi)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+#   TAURI_SIGNING_PUBLIC_KEY         (.pub icerigi; public, risksiz)
+# Yerel akis (TTY parolali) aynen durur: node tools/release.mjs <surum>
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Sürüm (x.y.z) — repo dosyalarındaki sürümle aynı olmalı"
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: İmzalı release (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Depoyu al
+        uses: actions/checkout@v4
+
+      - name: Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Bağımlılıkları kur
+        run: npm ci
+
+      - name: Rust toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust derleme önbelleği
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Sürümü belirle
+        id: ver
+        shell: pwsh
+        run: |
+          $v = "${{ inputs.version }}"
+          if (-not $v) { $v = "${{ github.ref_name }}" -replace '^v', '' }
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "geçersiz sürüm: $v" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "tag=v$v" >> $env:GITHUB_OUTPUT
+
+      - name: İmzalı paketi derle (CI modu)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
+        run: node tools/release.mjs ${{ steps.ver.outputs.version }} --ci
+
+      - name: GitHub release aç
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $notes = Join-Path $env:TEMP "hydra-release-notes-$v.md"
+          gh release create "v$v" `
+            --title "Hydra DL v$v" `
+            --notes-file "$notes" `
+            --target "${{ github.sha }}" `
+            "src-tauri/target/release/bundle/nsis/Hydra DL_${v}_x64-setup.exe" `
+            "src-tauri/target/release/bundle/nsis/Hydra DL_${v}_x64-setup.exe.sig" `
+            "src-tauri/target/release/bundle/nsis/latest.json"
