@@ -398,6 +398,16 @@ fn spawn_worker(state: Arc<AppState>, id: String) {
         .insert(id, Handle { cancel, join });
 }
 
+/// Tüm-dosya turunda ikinci deneme yapılsın mı? — **saf** karar.
+///
+/// Segment bazlı denemeler `engine::http` içinde biter; buradaki ikinci tur
+/// yalnız bir kez denenir. Askıda kalma (stall) **asla** ikinci kez denenmez:
+/// HTTP çekirdeğinde stall bütçesi zaten 1'dir (değişmez 13 — askıda kalan
+/// sunucu 2×30 sn bekletilmemeli).
+fn should_retry_whole_file(err: &HttpError, attempt: u32, cancelled: bool) -> bool {
+    !cancelled && attempt < 2 && !err.is_stall() && err.retry_after().is_some()
+}
+
 /// tek bir HTTP indirmesini yurutur; durum/segment kaydini kendisi gunceller.
 async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
     let Some(mut local) = state.item(&id) else {
@@ -522,8 +532,9 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
             Err(err) => {
                 // Segment bazli tekrar deneme `engine::http` icinde biter; burada
                 // yalniz bir kez "tum dosya" turu denenir (parcalar diskte kalir).
-                let retryable = err.retry_after().is_some();
-                if retryable && attempt < 2 && !cancel.is_cancelled() {
+                // Stall (askida kalma) ikinci kez denenmez (degismez 13):
+                // cekirdekteki butce 1'ken dis turda +1 vermek 2x30 sn bekletir.
+                if should_retry_whole_file(&err, attempt, cancel.is_cancelled()) {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     if let Some(item) = state.item(&id) {
                         local.segments = item.segments;
@@ -1281,6 +1292,17 @@ async fn add_torrent(
         )
         .await
     {
+        // Aynı torrent ikinci kez eklenirse hiç kayıt bırakma: hata mesajı
+        // kullanıcıya toast olarak gider, listede hayalet Failed kalmasın.
+        if err == crate::torrent::DUPLICATE_TORRENT_MESSAGE {
+            {
+                let mut store = state.store.lock().unwrap();
+                store.items.retain(|d| d.id != item.id);
+                let _ = store.save();
+            }
+            state.emit_downloads();
+            return Err(err);
+        }
         state.update_item(&item.id, |d| {
             d.status = Status::Failed;
             d.error = Some(err.clone());
@@ -2282,6 +2304,52 @@ mod tests {
         assert_eq!(a, parent.path().join("Dizi"));
         assert_eq!(b, parent.path().join("Dizi (2)"));
         assert!(a.is_dir() && b.is_dir(), "klasorler gercekten olusmali");
+    }
+
+    /// Askıda kalma (stall) tüm-dosya turunda **ikinci kez denenmez** (Faz 0B,
+    /// değişmez 13): çekirdekteki stall bütçesi 1 iken dış turda +1 deneme
+    /// 2×30 sn bekletirdi. Stall olmayan geçici hata bir kez denenir.
+    #[test]
+    fn askida_kalan_indirme_ikinci_kez_denenmez() {
+        // Iki stall bicimi de (veri gelmedi / yanit gelmedi) retryable sayilir
+        // ama yine de ikinci tura cikmamali.
+        for message in [
+            "sunucu 20 sn boyunca veri gondermedi",
+            "sunucu 30 sn icinde yanit vermedi",
+        ] {
+            let stall = HttpError::Network(message.into());
+            assert!(stall.is_stall(), "{message}");
+            assert!(stall.retry_after().is_some(), "on koruma: {message}");
+            assert!(
+                !should_retry_whole_file(&stall, 1, false),
+                "stall ikinci kez denenmemeli: {message}"
+            );
+        }
+
+        // Gecici ag hatasi: ilk turda bir kez, ikinci turda hayir.
+        let reset = HttpError::Network("error sending request: connection reset".into());
+        assert!(should_retry_whole_file(&reset, 1, false));
+        assert!(!should_retry_whole_file(&reset, 2, false));
+
+        // 503 gecici; 404 ve disk hatasi tekrar denemeye deger degil.
+        assert!(should_retry_whole_file(
+            &HttpError::Status(503, None),
+            1,
+            false
+        ));
+        assert!(!should_retry_whole_file(
+            &HttpError::Status(404, None),
+            1,
+            false
+        ));
+        assert!(!should_retry_whole_file(
+            &HttpError::Io("disk dolu".into()),
+            1,
+            false
+        ));
+
+        // Iptal varken hicbir durumda denenmez.
+        assert!(!should_retry_whole_file(&reset, 1, true));
     }
 
     /// Ad yoksa id klasoru; ayni id iki kez istenirse hata degil, mevcut klasor.

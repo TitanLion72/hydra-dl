@@ -54,6 +54,49 @@ fn files_of(handle: &ManagedTorrentHandle) -> Option<Vec<TorrentFile>> {
         .ok()
 }
 
+/// Aynı torrent'in ikinci kez eklenmesine verilecek hata.
+///
+/// İkinci kayıt ilk kayıtla **aynı** `Arc<ManagedTorrent>`'i paylaşırdı:
+/// bir kayıtta pause/resume/set_files öbürünü etkiler, bir kaydı silmek
+/// (`session.delete`) paylaşılan torrent'i motordan söküp öbür kaydı yetim
+/// bırakırdı. Bu yüzden ikinci ekleme açık hatayla reddedilir (Faz 0B).
+pub const DUPLICATE_TORRENT_MESSAGE: &str =
+    "Bu torrent zaten eklenmiş. Aynı torrent ikinci kez eklenemez.";
+
+/// İkinci eklemenin reddi: kullanıcıya gösterilecek mesaj + boşa ayrılmış
+/// (ikinci) klasör. `orphan_dir`, ayrılan klasör ilk kaydın **gerçek**
+/// klasöründen farklıysa doludur; aynı klasörse `None` (ilk kayıt korunur).
+struct DuplicateRejection {
+    message: &'static str,
+    orphan_dir: Option<PathBuf>,
+}
+
+/// İki yol aynı klasörü mü gösteriyor? (`.`, `..`, symlink farkları elensin
+/// diye önce `canonicalize`; çözülemezse düz karşılaştırma.)
+fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Saf karar: ikinci eklemede ne dönecek, hangi klasör temizlenecek?
+fn duplicate_rejection(
+    claimed_dir: &std::path::Path,
+    actual_dir: &std::path::Path,
+) -> DuplicateRejection {
+    DuplicateRejection {
+        message: DUPLICATE_TORRENT_MESSAGE,
+        orphan_dir: (!same_dir(claimed_dir, actual_dir)).then(|| claimed_dir.to_path_buf()),
+    }
+}
+
+/// Boşa ayrılmış ikinci klasörü temizler. `remove_dir` özyinelemeli değildir:
+/// yalnız **boş** klasör silinir, içinde bir şey varsa dokunulmaz.
+fn cleanup_orphan_dir(dir: &std::path::Path) {
+    let _ = std::fs::remove_dir(dir);
+}
+
 /// Motora verilecek tek bir torrent isi.
 pub struct TorrentJob<'a> {
     pub id: String,
@@ -206,14 +249,19 @@ impl TorrentEngine {
             librqbit::AddTorrentResponse::Added(index, handle) => {
                 (TorrentIdOrHash::Id(index), handle)
             }
-            librqbit::AddTorrentResponse::AlreadyManaged(index, handle) => {
-                // Ayni info-hash zaten motorda: bu kayit icin ayirdigimiz klasor
-                // (`<ad> (2)`) **kullanilmaz**, motor eski klasore yazmaya devam
-                // eder. Kaydin `dir`'i yalan soylemesin diye motorun gercek
-                // klasorune hizalaniyor.
-                let actual = handle.output_folder().to_path_buf();
-                state.update_item(&id, |item| item.dir = actual);
-                (TorrentIdOrHash::Id(index), handle)
+            librqbit::AddTorrentResponse::AlreadyManaged(_, handle) => {
+                // Ayni info-hash zaten motorda: ikinci ekleme **reddedilir**.
+                // Eski davranis bu kaydi da ayni motor kaydina bagliyordu;
+                // pause/resume/set_files iki kayitta birbirini etkiliyor,
+                // birini silmek (`session.delete`) digerini yetim birakiyordu.
+                // Ilk kaydin klasorune/motoruna hic dokunulmaz (update_item yok,
+                // `handles`'a ekleme yok, oturumdan silme yok); bu kayit icin
+                // bosuna ayrilmis (`<ad> (2)`) klasor temizlenir.
+                let rejection = duplicate_rejection(&dir, handle.output_folder());
+                if let Some(orphan) = &rejection.orphan_dir {
+                    cleanup_orphan_dir(orphan);
+                }
+                return Err(rejection.message.to_string());
             }
             librqbit::AddTorrentResponse::ListOnly(_) => {
                 return Err("Torrent yalnız listelendi".into())
@@ -963,6 +1011,41 @@ mod tests {
         assert_eq!(selected_total(&files), None);
         apply_selection(&mut files, &[1]).unwrap();
         assert_eq!(selected_total(&files), Some(5));
+    }
+
+    /// Aynı torrent ikinci kez eklenirse reddedilir (Faz 0B): anlamlı hata
+    /// mesajı döner, boşa ayrılmış `(2)` klasörü temizlenir, ilk kaydın
+    /// klasörü ve içeriği aynen kalır. Klasör aynıysa hiçbiri silinmez.
+    #[test]
+    fn ayni_torrent_ikinci_kez_eklenirse_reddedilir() {
+        let parent = tempfile::tempdir().unwrap();
+        let first = parent.path().join("Dizi");
+        std::fs::create_dir(&first).unwrap();
+        let first_file = first.join("ilk-kayit.bin");
+        std::fs::write(&first_file, b"veri").unwrap();
+        let second = parent.path().join("Dizi (2)");
+        std::fs::create_dir(&second).unwrap();
+
+        let rejection = duplicate_rejection(&second, &first);
+        assert!(
+            rejection.message.contains("zaten eklenmiş"),
+            "mesaj: {}",
+            rejection.message
+        );
+        assert_eq!(rejection.orphan_dir.as_deref(), Some(second.as_path()));
+
+        let Some(orphan) = &rejection.orphan_dir else {
+            panic!("ikinci klasor temizleme listesinde olmali");
+        };
+        cleanup_orphan_dir(orphan);
+        assert!(!second.exists(), "bos (2) klasoru silinmeli");
+        assert!(first.exists(), "ilk kaydin klasoru kalmali");
+        assert!(first_file.exists(), "ilk kaydin icerigi kalmali");
+
+        // Ayrilan klasor ilk kaydinki ile ayniysa temizlenecek bir sey yok.
+        let same = duplicate_rejection(&first, &first);
+        assert_eq!(same.orphan_dir, None);
+        assert!(first_file.exists(), "ayni klasor silinmemeli");
     }
 
     #[tokio::test]
