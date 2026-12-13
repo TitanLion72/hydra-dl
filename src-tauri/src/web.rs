@@ -77,6 +77,7 @@ pub struct ProbeBody {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AddBody {
     pub url: String,
     #[serde(default)]
@@ -95,9 +96,23 @@ pub struct AddBody {
     /// Torrent'te indirilecek dosya indeksleri.
     #[serde(default)]
     pub files: Option<Vec<usize>>,
+    /// İndirme başına seçenekler (yok/null = küresel ayar).
+    #[serde(default)]
+    pub speed_limit_kbps: Option<u64>,
+    #[serde(default)]
+    pub connections: Option<usize>,
+    #[serde(default)]
+    pub start_paused: bool,
+    #[serde(default)]
+    pub not_before: Option<String>,
+    #[serde(default)]
+    pub headers: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
+    pub proxy_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AddQuery {
     pub url: String,
     #[serde(default)]
@@ -112,6 +127,18 @@ pub struct AddQuery {
     pub format: Option<String>,
     #[serde(default)]
     pub media: Option<bool>,
+    /// GET sorgusu: sayısal alanlar metin gelir; çözülemez değer 400'dür
+    /// (axum'un düz metin reddi yerine JSON hata deseni için elde çözülür).
+    #[serde(default)]
+    pub speed_limit_kbps: Option<String>,
+    #[serde(default)]
+    pub connections: Option<String>,
+    #[serde(default)]
+    pub start_paused: Option<String>,
+    #[serde(default)]
+    pub not_before: Option<String>,
+    #[serde(default)]
+    pub proxy_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -186,7 +213,7 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 }
 
 async fn list_downloads(State(state): State<Arc<AppState>>) -> Json<Vec<Download>> {
-    Json(state.snapshot())
+    Json(state.snapshot_for_api())
 }
 
 /// SSE: her degisiklikte tam listeyi yayinlar.
@@ -198,7 +225,7 @@ async fn events(
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         loop {
             tick.tick().await;
-            let items = state.snapshot();
+            let items = state.snapshot_for_api();
             let payload = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
             if payload != last {
                 last = payload.clone();
@@ -246,23 +273,45 @@ async fn probe_impl(state: Arc<AppState>, body: ProbeBody) -> Response {
 }
 
 async fn add(State(state): State<Arc<AppState>>, Json(body): Json<AddBody>) -> Response {
-    add_impl(
-        state,
-        AddBody {
-            url: body.url,
-            dir: body.dir,
-            filename: body.filename,
-            referer: body.referer,
-            cookie: body.cookie,
-            format: body.format,
-            media: body.media,
-            files: body.files,
+    add_impl(state, body).await
+}
+
+/// GET sorgusundaki sayısal/bool alanları çözer; çözülemez değer `Err` → 400.
+fn add_query_scalars(query: &AddQuery) -> Result<(Option<u64>, Option<usize>, bool), String> {
+    let speed = query
+        .speed_limit_kbps
+        .as_deref()
+        .map(|s| {
+            s.trim()
+                .parse::<u64>()
+                .map_err(|_| "speedLimitKbps sayı olmalı".to_string())
+        })
+        .transpose()?;
+    let connections = query
+        .connections
+        .as_deref()
+        .map(|s| {
+            s.trim()
+                .parse::<usize>()
+                .map_err(|_| "connections sayı olmalı".to_string())
+        })
+        .transpose()?;
+    let start_paused = match query.start_paused.as_deref() {
+        None => false,
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" => true,
+            "false" | "0" => false,
+            _ => return Err("startPaused true/false olmalı".into()),
         },
-    )
-    .await
+    };
+    Ok((speed, connections, start_paused))
 }
 
 async fn add_get(State(state): State<Arc<AppState>>, Query(query): Query<AddQuery>) -> Response {
+    let (speed_limit_kbps, connections, start_paused) = match add_query_scalars(&query) {
+        Ok(values) => values,
+        Err(err) => return error_response(StatusCode::BAD_REQUEST, err),
+    };
     add_impl(
         state,
         AddBody {
@@ -274,6 +323,12 @@ async fn add_get(State(state): State<Arc<AppState>>, Query(query): Query<AddQuer
             format: query.format,
             media: query.media,
             files: None,
+            speed_limit_kbps,
+            connections,
+            start_paused,
+            not_before: query.not_before,
+            headers: None, // headers yalnız POST gövdesinde (sözleşme).
+            proxy_url: query.proxy_url,
         },
     )
     .await
@@ -291,7 +346,16 @@ async fn add_impl(state: Arc<AppState>, body: AddBody) -> Response {
         media: body.media,
         format: body.format.filter(|f| !f.trim().is_empty()),
         files: body.files,
+        speed_limit_kbps: body.speed_limit_kbps,
+        connections: body.connections,
+        start_paused: body.start_paused,
+        not_before: body.not_before,
+        headers: body.headers,
+        proxy_url: body.proxy_url,
     };
+    if let Err(err) = manager::validate_add_options(&options) {
+        return error_response(StatusCode::BAD_REQUEST, err);
+    }
     match manager::add(&state, &body.url, options).await {
         Ok(item) => (
             StatusCode::OK,
@@ -585,6 +649,12 @@ async fn torrent_upload(
         media: None,
         format: None,
         files: body.files,
+        speed_limit_kbps: None,
+        connections: None,
+        start_paused: false,
+        not_before: None,
+        headers: None,
+        proxy_url: None,
     };
     match manager::add(&state, &path.to_string_lossy(), options).await {
         Ok(item) => (
@@ -1351,6 +1421,50 @@ pub fn qr_svg_data_uri(text: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ornek_sorgu() -> AddQuery {
+        AddQuery {
+            url: "https://ornek.test/dosya.bin".into(),
+            filename: None,
+            dir: None,
+            referer: None,
+            cookie: None,
+            format: None,
+            media: None,
+            speed_limit_kbps: None,
+            connections: None,
+            start_paused: None,
+            not_before: None,
+            proxy_url: None,
+        }
+    }
+
+    #[test]
+    fn get_add_sorgu_alanlari_cozulur() {
+        let mut q = ornek_sorgu();
+        q.speed_limit_kbps = Some("512".into());
+        q.connections = Some("4".into());
+        q.start_paused = Some("true".into());
+        assert_eq!(add_query_scalars(&q), Ok((Some(512), Some(4), true)));
+
+        let mut q = ornek_sorgu();
+        q.speed_limit_kbps = Some("hizli".into());
+        assert!(
+            add_query_scalars(&q).is_err(),
+            "çözülemez sayı reddedilmeli"
+        );
+
+        let mut q = ornek_sorgu();
+        q.connections = Some("4.5".into());
+        assert!(add_query_scalars(&q).is_err());
+
+        let mut q = ornek_sorgu();
+        q.start_paused = Some("belki".into());
+        assert!(add_query_scalars(&q).is_err());
+
+        // Alan yoksa varsayılanlar (küresel ayar / false).
+        assert_eq!(add_query_scalars(&ornek_sorgu()), Ok((None, None, false)));
+    }
 
     #[test]
     fn sorgu_bayragi_okunur() {

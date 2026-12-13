@@ -378,11 +378,34 @@ async fn probe_once(
 pub struct RequestHeaders<'a> {
     pub referer: Option<&'a str>,
     pub cookie: Option<&'a str>,
+    /// İndirme başına ek başlıklar (Faz 2 köprüsü). Motorların fiilen
+    /// uygulaması Faz 2b'dedir; bu dilimde yalnız worker bu alanı doldurur,
+    /// o yüzden alan henüz okunmuyor (köprü kaldırılınca allow kalkar).
+    /// `new()` geriye uyum için `None` bırakır (dokunulamayan çağıranlar).
+    #[allow(dead_code)]
+    pub extra: Option<&'a [(String, String)]>,
 }
 
 impl<'a> RequestHeaders<'a> {
     pub fn new(referer: Option<&'a str>, cookie: Option<&'a str>) -> Self {
-        Self { referer, cookie }
+        Self {
+            referer,
+            cookie,
+            extra: None,
+        }
+    }
+
+    /// Ek başlıklarla birlikte kurar (worker köprüsü).
+    pub fn with_extra(
+        referer: Option<&'a str>,
+        cookie: Option<&'a str>,
+        extra: Option<&'a [(String, String)]>,
+    ) -> Self {
+        Self {
+            referer,
+            cookie,
+            extra,
+        }
     }
 
     /// Başlık değeri güvenli mi? (CR/LF/NUL yok, boş değil, >8 KB değil)

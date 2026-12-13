@@ -28,7 +28,7 @@ pub struct AppInfo {
 
 #[tauri::command]
 pub fn list_downloads(state: St<'_>) -> Vec<Download> {
-    state.snapshot()
+    state.snapshot_for_api()
 }
 
 #[tauri::command]
@@ -43,6 +43,12 @@ pub async fn add_download(
     cookie: Option<String>,
     format: Option<String>,
     files: Option<Vec<usize>>,
+    speed_limit_kbps: Option<u64>,
+    connections: Option<usize>,
+    start_paused: Option<bool>,
+    not_before: Option<String>,
+    headers: Option<std::collections::BTreeMap<String, String>>,
+    proxy_url: Option<String>,
 ) -> Result<Download, String> {
     let options = AddOptions {
         dir: dir.filter(|d| !d.trim().is_empty()).map(PathBuf::from),
@@ -52,8 +58,18 @@ pub async fn add_download(
         media,
         format: format.filter(|f| !f.trim().is_empty()),
         files,
+        speed_limit_kbps,
+        connections,
+        start_paused: start_paused.unwrap_or(false),
+        not_before,
+        headers,
+        proxy_url,
     };
-    manager::add(state.inner(), &url, options).await
+    manager::validate_add_options(&options)?;
+    // manager::add sanitize edilmiş klon döner; burada da savunmacı temizle.
+    manager::add(state.inner(), &url, options)
+        .await
+        .map(|item| item.sanitized_for_api())
 }
 
 /// Torrent dosya listesini getirir (indirme baslatmaz).

@@ -212,6 +212,10 @@ mod tests {
             source: None,
             torrent_files: None,
             retry: None,
+            speed_limit_kbps: None,
+            not_before: None,
+            extra_headers: None,
+            proxy_url: None,
         }
     }
 

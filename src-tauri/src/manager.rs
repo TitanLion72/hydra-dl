@@ -6,7 +6,7 @@ use crate::model::{fair_connections, plan_segments, Download, Kind, Status};
 use crate::store::{Settings, Store};
 use crate::torrent::TorrentJob;
 use crate::util;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,6 +30,103 @@ pub struct AddOptions {
     pub format: Option<String>,
     /// Torrent'te indirilecek dosya indeksleri (`None` = hepsi).
     pub files: Option<Vec<usize>>,
+    /// İndirme başına hız limiti (KB/sn). `None` = küresel, `Some(0)` =
+    /// sınırsız (küreseli de ezer). Aralık `0..=10_000_000`.
+    pub speed_limit_kbps: Option<u64>,
+    /// Parçalı indirmede bağlantı sayısı. `None` = küresel. Aralık `1..=16`.
+    pub connections: Option<usize>,
+    /// `true` ise kayıt duraklatılmış başlar.
+    pub start_paused: bool,
+    /// RFC 3339: bu zamandan önce indirme başlamaz.
+    pub not_before: Option<String>,
+    /// Ek HTTP başlıkları (yalnız POST gövdesinden; GET ile gönderilemez).
+    pub headers: Option<BTreeMap<String, String>>,
+    /// İndirme başına proxy. `None` = küresel, `Some("")` = proxy yok.
+    pub proxy_url: Option<String>,
+}
+
+/// İndirme başına seçeneklerin saf doğrulaması (web + Tauri komutu ortak).
+/// Geçersiz değer `Err` döner; web katmanı bunu 400'e çevirir.
+pub fn validate_add_options(options: &AddOptions) -> Result<(), String> {
+    if let Some(speed) = options.speed_limit_kbps {
+        if speed > 10_000_000 {
+            return Err("speedLimitKbps 0..=10000000 aralığında olmalı".into());
+        }
+    }
+    if let Some(connections) = options.connections {
+        if !(1..=crate::model::MAX_CONNECTIONS).contains(&connections) {
+            return Err(format!(
+                "connections 1..={} aralığında olmalı",
+                crate::model::MAX_CONNECTIONS
+            ));
+        }
+    }
+    if let Some(headers) = &options.headers {
+        if headers.len() > 32 {
+            return Err("En fazla 32 ek başlık gönderilebilir".into());
+        }
+        for (name, value) in headers {
+            if name.trim().is_empty()
+                || name
+                    .chars()
+                    .any(|c| c == ':' || c.is_whitespace() || c == '\0')
+            {
+                return Err(format!("Geçersiz başlık adı: {name:?}"));
+            }
+            if value.len() > 8 * 1024 || value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+                return Err(format!("Geçersiz başlık değeri: {name}"));
+            }
+        }
+    }
+    if let Some(proxy) = &options.proxy_url {
+        if let Some(problem) = http::proxy_problem(proxy) {
+            return Err(problem);
+        }
+    }
+    if let Some(not_before) = &options.not_before {
+        if crate::model::parse_rfc3339_epoch(not_before).is_none() {
+            return Err("notBefore geçerli bir RFC 3339 zamanı olmalı".into());
+        }
+    }
+    Ok(())
+}
+
+/// `not_before` dolu ve gelecekte mi? (ayrıştırılamazsa `false` — savunmacı)
+fn not_before_in_future(not_before: Option<&str>) -> bool {
+    match not_before.and_then(crate::model::parse_rfc3339_epoch) {
+        Some(starts_at) => starts_at > now_ts(),
+        None => false,
+    }
+}
+
+/// `not_before` zamanı geldi mi? (ayrıştırılamazsa `false` — başlamaz sayılır;
+/// doğrulama ekleme anında yapıldığı için kayıtlı değerler geçerlidir.)
+fn not_before_due(not_before: Option<&str>, now_epoch: i64) -> bool {
+    match not_before.and_then(crate::model::parse_rfc3339_epoch) {
+        Some(starts_at) => starts_at <= now_epoch,
+        None => false,
+    }
+}
+
+/// Worker için hız limitori: indirme başına override varsa işçi-yerel
+/// limiter (`Some(v)` → `v*1024` B/sn, `0` → sınırsız yerel), yoksa paylaşılan
+/// global limiter. `RateLimiter::new` `Arc` döner; yerel limiter worker
+/// süresince yaşar.
+fn worker_limiter(state: &Arc<AppState>, item: &Download) -> Arc<RateLimiter> {
+    match item.speed_limit_kbps {
+        Some(kbps) => RateLimiter::new(kbps.saturating_mul(1024)),
+        None => state.limiter().clone(),
+    }
+}
+
+/// `BTreeMap` başlıklarını `RequestHeaders.extra` dilimine çevirir.
+/// Döndürülen `Vec`'in ömrü boyunca dilim geçerlidir (çağıran yaşatır).
+fn extra_headers_vec(headers: &Option<BTreeMap<String, String>>) -> Option<Vec<(String, String)>> {
+    headers.as_ref().map(|map| {
+        map.iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect()
+    })
 }
 
 struct Handle {
@@ -87,6 +184,13 @@ impl AppState {
 
     pub fn snapshot(&self) -> Vec<Download> {
         self.store.lock().unwrap().items.clone()
+    }
+
+    /// API/olay çıkışı için sanitize edilmiş liste (çerez/ek başlık/proxy yok).
+    /// `snapshot()` ham kalır (iç kullanım: worker'lar `item()` ile okur);
+    /// disk kaydı daima orijinal kaydı yazar.
+    pub fn snapshot_for_api(&self) -> Vec<Download> {
+        crate::model::sanitized_list_for_api(&self.snapshot())
     }
 
     pub fn item(&self, id: &str) -> Option<Download> {
@@ -190,7 +294,7 @@ impl AppState {
     }
 
     pub fn emit_downloads(&self) {
-        let items = self.snapshot();
+        let items = self.snapshot_for_api();
         let _ = self.app.emit(EVENT_DOWNLOADS, items);
     }
 
@@ -473,15 +577,23 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
                 state.emit_downloads();
             }
         };
+        // Faz 2 köprüsü: ek başlıklar + işçi-yerel hız limitori.
+        // `extra_vec` ve `limiter` await boyunca yaşatılır.
+        let extra_vec = extra_headers_vec(&local.extra_headers);
+        let limiter = worker_limiter(&state, &local);
         let result = http::download_segments(http::DownloadRequest {
             client: &state.http(),
             url: &local.url,
-            headers: http::RequestHeaders::new(local.referer.as_deref(), local.cookie.as_deref()),
+            headers: http::RequestHeaders::with_extra(
+                local.referer.as_deref(),
+                local.cookie.as_deref(),
+                extra_vec.as_deref(),
+            ),
             segments: &local.segments,
             parts_dir: &parts_dir,
             cancel: &cancel,
             progress: progress.as_slice(),
-            limiter: state.limiter(),
+            limiter: &limiter,
             on_retry: Some(&on_retry),
         })
         .await;
@@ -604,13 +716,19 @@ async fn run_hls(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
         progress_state.emit_downloads();
     };
 
+    let extra_vec = extra_headers_vec(&local.extra_headers);
+    let limiter = worker_limiter(&state, &local);
     let result = crate::engine::hls::download_playlist(
         &state.http(),
         &local.url,
-        http::RequestHeaders::new(local.referer.as_deref(), local.cookie.as_deref()),
+        http::RequestHeaders::with_extra(
+            local.referer.as_deref(),
+            local.cookie.as_deref(),
+            extra_vec.as_deref(),
+        ),
         &parts_dir,
         &cancel,
-        state.limiter(),
+        &limiter,
         on_progress,
     )
     .await;
@@ -714,14 +832,20 @@ async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
         progress_state.emit_downloads();
     };
 
+    let extra_vec = extra_headers_vec(&local.extra_headers);
+    let limiter = worker_limiter(&state, &local);
     let result = crate::engine::dash::download(
         &state.http(),
         &local.url,
-        http::RequestHeaders::new(local.referer.as_deref(), local.cookie.as_deref()),
+        http::RequestHeaders::with_extra(
+            local.referer.as_deref(),
+            local.cookie.as_deref(),
+            extra_vec.as_deref(),
+        ),
         &dir,
         &stem,
         &cancel,
-        state.limiter(),
+        &limiter,
         on_progress,
     )
     .await;
@@ -955,6 +1079,7 @@ pub async fn add(
     url: &str,
     options: AddOptions,
 ) -> Result<Download, String> {
+    validate_add_options(&options)?;
     let url = url.trim();
     if url.is_empty() {
         return Err("Bos URL".into());
@@ -987,7 +1112,12 @@ pub async fn add(
     // Doğrudan HLS playlist'i ve format seçilmemişse yt-dlp'ye gerek yok:
     // segmentleri kendimiz indirip birleştiririz. Bu kontrol medya tahmininden
     // **önce** gelir; yoksa `.m3u8` yt-dlp'ye gidip boş dosya hatası verir.
-    let headers = http::RequestHeaders::new(options.referer.as_deref(), options.cookie.as_deref());
+    let extra_vec = extra_headers_vec(&options.headers);
+    let headers = http::RequestHeaders::with_extra(
+        options.referer.as_deref(),
+        options.cookie.as_deref(),
+        extra_vec.as_deref(),
+    );
     let use_hls =
         options.media != Some(true) && options.format.is_none() && crate::extract::is_hls(url);
     let use_dash = !use_hls
@@ -1057,7 +1187,11 @@ pub async fn add(
         let probe = http::probe_with(
             &state.http(),
             url,
-            http::RequestHeaders::new(options.referer.as_deref(), options.cookie.as_deref()),
+            http::RequestHeaders::with_extra(
+                options.referer.as_deref(),
+                options.cookie.as_deref(),
+                extra_vec.as_deref(),
+            ),
         )
         .await?;
         let filename = options
@@ -1087,12 +1221,18 @@ pub async fn add(
         .unwrap_or(&filename)
         .to_string();
 
-    let connections = if kind == Kind::Http {
-        settings.connections
-    } else if kind == Kind::Hls {
-        crate::engine::hls::SEGMENT_CONCURRENCY
-    } else {
-        1
+    // İndirme başına bağlantı override'ı kayıt anında yazılır.
+    let connections = match options.connections {
+        Some(override_connections) => override_connections,
+        None => {
+            if kind == Kind::Http {
+                settings.connections
+            } else if kind == Kind::Hls {
+                crate::engine::hls::SEGMENT_CONCURRENCY
+            } else {
+                1
+            }
+        }
     };
     let item = Download {
         id: uuid::Uuid::new_v4().to_string(),
@@ -1100,7 +1240,11 @@ pub async fn add(
         filename,
         dir,
         kind,
-        status: Status::Queued,
+        status: if options.start_paused {
+            Status::Paused
+        } else {
+            Status::Queued
+        },
         total_bytes,
         downloaded_bytes: 0,
         segments: Vec::new(),
@@ -1120,6 +1264,10 @@ pub async fn add(
         source: None,
         torrent_files: None,
         retry: None,
+        speed_limit_kbps: options.speed_limit_kbps,
+        not_before: options.not_before.clone().filter(|v| !v.trim().is_empty()),
+        extra_headers: options.headers.clone(),
+        proxy_url: options.proxy_url.clone(),
     };
 
     {
@@ -1128,8 +1276,10 @@ pub async fn add(
         let _ = store.save();
     }
     state.emit_downloads();
+    // startPaused kaydı Paused: schedule yalnız Queued terfi ettirir.
+    // notBefore gelecekteyse take_queued atlar; kayıt Queued kalır.
     schedule(state);
-    Ok(item)
+    Ok(item.sanitized_for_api())
 }
 
 /// Kayit aninda alt klasoru **olusturarak** ayirir (yaris yok).
@@ -1243,13 +1393,26 @@ async fn add_torrent(
         .clone()
         .or_else(|| crate::extract::torrent_name_hint(source))
         .unwrap_or_else(|| "torrent".into());
+    // Torrent kuyruğa girmez: startPaused kaydı Paused bırakır, gelecekteki
+    // notBefore ise motoru duraklatılmış (engine paused) ama kaydı Queued
+    // başlatır — ticker zamanı gelince başlatır (bkz. promote_scheduled_torrents).
+    // Açılışta resume_torrents Paused kaydını ve gelecekteki notBefore'u
+    // yine start_paused ile yükler.
+    let scheduled = !options.start_paused && not_before_in_future(options.not_before.as_deref());
+    let start_paused = options.start_paused || scheduled;
     let item = Download {
         id,
         url: source.to_string(),
         filename: util::sanitize_filename(&filename),
         dir,
         kind: Kind::Torrent,
-        status: Status::Downloading,
+        status: if options.start_paused {
+            Status::Paused
+        } else if scheduled {
+            Status::Queued
+        } else {
+            Status::Downloading
+        },
         total_bytes: None,
         downloaded_bytes: 0,
         segments: Vec::new(),
@@ -1259,7 +1422,7 @@ async fn add_torrent(
         error: None,
         created_at: now_ts(),
         finished_at: None,
-        connections: 0,
+        connections: options.connections.unwrap_or(0),
         referer: None,
         cookie: None,
         mime: Some("torrent".into()),
@@ -1269,6 +1432,10 @@ async fn add_torrent(
         source: Some(source.to_string()),
         torrent_files: None,
         retry: None,
+        speed_limit_kbps: options.speed_limit_kbps,
+        not_before: options.not_before.clone().filter(|v| !v.trim().is_empty()),
+        extra_headers: options.headers.clone(),
+        proxy_url: options.proxy_url.clone(),
     };
     {
         let mut store = state.store.lock().unwrap();
@@ -1286,7 +1453,7 @@ async fn add_torrent(
                 source,
                 dir: item.dir.clone(),
                 name: Some(item.filename.clone()),
-                start_paused: false,
+                start_paused,
                 files: options.files.clone(),
             },
         )
@@ -1314,7 +1481,7 @@ async fn add_torrent(
     }
     state.emit_downloads();
     let updated = state.item(&item.id).unwrap_or(item);
-    Ok(updated)
+    Ok(updated.sanitized_for_api())
 }
 
 /// Kapanış işareti — **saf**, `AppState` yok.
@@ -1735,16 +1902,22 @@ pub fn resume_pending(state: &Arc<AppState>) {
 
 /// Acilista yarim kalan torrent'leri motors uz yeniden baglar.
 pub fn resume_torrents(state: &Arc<AppState>) {
-    let pending: Vec<(String, String, std::path::PathBuf, String)> = {
+    let pending: Vec<(String, String, std::path::PathBuf, String, Option<String>)> = {
         let store = state.store.lock().unwrap();
         store
             .items
             .iter()
             .filter(|d| d.kind == Kind::Torrent && d.status != Status::Completed)
             .filter_map(|d| {
-                d.source
-                    .clone()
-                    .map(|source| (d.id.clone(), source, d.dir.clone(), d.filename.clone()))
+                d.source.clone().map(|source| {
+                    (
+                        d.id.clone(),
+                        source,
+                        d.dir.clone(),
+                        d.filename.clone(),
+                        d.not_before.clone(),
+                    )
+                })
             })
             .collect()
     };
@@ -1753,10 +1926,12 @@ pub fn resume_torrents(state: &Arc<AppState>) {
     }
     let state = state.clone();
     tauri::async_runtime::spawn(async move {
-        for (id, source, dir, filename) in pending {
+        for (id, source, dir, filename, not_before) in pending {
+            // Kullanıcı duraklatması da gelecekteki notBefore da motoru
+            // duraklatılmış yükler; ikincisi zamanı gelince ticker başlatır.
             let paused = state
                 .item(&id)
-                .map(|d| d.status == Status::Paused)
+                .map(|d| d.status == Status::Paused || not_before_in_future(not_before.as_deref()))
                 .unwrap_or(false);
             if let Err(err) = state
                 .torrent
@@ -1783,6 +1958,29 @@ pub fn resume_torrents(state: &Arc<AppState>) {
         state.persist();
         state.emit_downloads();
     });
+}
+
+/// Zamanı gelen planlı torrent'leri başlatır.
+///
+/// Torrent'ler `take_queued`'ya girmez; `notBefore` ile eklenen torrent
+/// kaydı `Queued` ve motoru duraklatılmış doğar. Ticker her turda zamanı
+/// gelenleri tek tek `resume` eder (kullanıcının `Paused`'ına dokunmaz —
+/// elle duraklatılan kayıt `Paused` olur, buraya girmez).
+async fn promote_scheduled_torrents(state: &Arc<AppState>) {
+    let due: Vec<String> = {
+        let store = state.store.lock().unwrap();
+        let now = now_ts();
+        store
+            .items
+            .iter()
+            .filter(|d| d.kind == Kind::Torrent && d.status == Status::Queued)
+            .filter(|d| not_before_due(d.not_before.as_deref(), now))
+            .map(|d| d.id.clone())
+            .collect()
+    };
+    for id in due {
+        let _ = resume(state, &id).await;
+    }
 }
 
 pub fn start_ticker(state: &Arc<AppState>) {
@@ -1848,6 +2046,7 @@ pub fn start_ticker(state: &Arc<AppState>) {
             let tooltip = crate::tray::tooltip_from_state("Hydra DL", &state.snapshot());
             crate::tray::update_tooltip(&state.app, &tooltip);
             schedule(&state);
+            promote_scheduled_torrents(&state).await;
         }
     });
 }
@@ -1883,7 +2082,123 @@ mod tests {
             source: None,
             torrent_files: None,
             retry: None,
+            speed_limit_kbps: None,
+            not_before: None,
+            extra_headers: None,
+            proxy_url: None,
         }
+    }
+
+    #[test]
+    fn indirme_basina_secenkler_dogrulanir() {
+        let base = AddOptions::default();
+        assert!(validate_add_options(&base).is_ok(), "varsayilan gecerli");
+
+        // Hız: sınırlar geçerli, üstü reddedilir.
+        let mut o = AddOptions {
+            speed_limit_kbps: Some(0),
+            ..Default::default()
+        };
+        assert!(validate_add_options(&o).is_ok(), "0 = sinirsiz, gecerli");
+        o.speed_limit_kbps = Some(10_000_000);
+        assert!(validate_add_options(&o).is_ok(), "ust sinir gecerli");
+        o.speed_limit_kbps = Some(10_000_001);
+        assert!(
+            validate_add_options(&o).is_err(),
+            "ust sinir asimi reddedilir"
+        );
+
+        // Bağlantı: 1..=16.
+        for (value, ok) in [(1usize, true), (16, true), (0, false), (17, false)] {
+            let o = AddOptions {
+                connections: Some(value),
+                ..Default::default()
+            };
+            assert_eq!(validate_add_options(&o).is_ok(), ok, "connections={value}");
+        }
+
+        // Başlıklar: ad/değer kuralları + sayı sınırı.
+        let iyi = |h: BTreeMap<String, String>| AddOptions {
+            headers: Some(h),
+            ..Default::default()
+        };
+        assert!(validate_add_options(&iyi(BTreeMap::from([(
+            "User-Agent".into(),
+            "Hydra".into()
+        )])))
+        .is_ok());
+        for bozuk in [
+            BTreeMap::from([("".to_string(), "v".to_string())]),
+            BTreeMap::from([("Kotu Ad".to_string(), "v".to_string())]),
+            BTreeMap::from([("X:Ad".to_string(), "v".to_string())]),
+            BTreeMap::from([("X-Ad".to_string(), "a\r\nb".to_string())]),
+            BTreeMap::from([("X-Ad".to_string(), "a\0b".to_string())]),
+            BTreeMap::from([("X-Ad".to_string(), "x".repeat(8 * 1024 + 1))]),
+        ] {
+            assert!(
+                validate_add_options(&iyi(bozuk)).is_err(),
+                "bozuk baslik reddedilmeli"
+            );
+        }
+        let cok: BTreeMap<String, String> = (0..33)
+            .map(|i| (format!("X-{i}"), "v".to_string()))
+            .collect();
+        assert!(
+            validate_add_options(&iyi(cok)).is_err(),
+            "33 baslik reddedilir"
+        );
+        let tam: BTreeMap<String, String> = (0..32)
+            .map(|i| (format!("X-{i}"), "v".to_string()))
+            .collect();
+        assert!(validate_add_options(&iyi(tam)).is_ok(), "32 baslik gecerli");
+
+        // Proxy şeması: boş = bu indirmede yok (geçerli), tanınan şemalar geçerli.
+        for (value, ok) in [
+            ("".to_string(), true),
+            ("http://127.0.0.1:8080".to_string(), true),
+            ("socks5h://127.0.0.1:1080".to_string(), true),
+            ("ftp://127.0.0.1:21".to_string(), false),
+            ("127.0.0.1:8080".to_string(), false),
+        ] {
+            let o = AddOptions {
+                proxy_url: Some(value.clone()),
+                ..Default::default()
+            };
+            assert_eq!(validate_add_options(&o).is_ok(), ok, "proxy={value}");
+        }
+
+        // notBefore: RFC 3339 zorunlu.
+        let o = AddOptions {
+            not_before: Some("2026-12-14T02:00:00+03:00".into()),
+            ..Default::default()
+        };
+        assert!(validate_add_options(&o).is_ok());
+        for kotu in ["2026-13-01T00:00:00Z", "yarin", ""] {
+            let o = AddOptions {
+                not_before: Some(kotu.into()),
+                ..Default::default()
+            };
+            assert!(
+                validate_add_options(&o).is_err(),
+                "notBefore={kotu} reddedilmeli"
+            );
+        }
+    }
+
+    /// Planlı torrent'in zamanı: geçmiş/erkeninden önce başlamamalı.
+    #[test]
+    fn not_before_due_zaman_hesabi() {
+        // 2026-12-13T23:00:00Z = 2026-12-14T02:00:00+03:00 (ayni an).
+        let due = "2026-12-14T02:00:00+03:00";
+        let epoch = crate::model::parse_rfc3339_epoch(due).expect("gecerli RFC3339");
+        assert!(not_before_due(Some(due), epoch), "tam zamanda baslamali");
+        assert!(!not_before_due(Some(due), epoch - 1), "erken baslamamali");
+        assert!(not_before_due(Some(due), epoch + 3600));
+        assert!(
+            !not_before_due(None, epoch),
+            "notBefore yoksa due degil (Queued filtresi)"
+        );
+        assert!(!not_before_due(Some("bozuk"), epoch));
     }
 
     /// Kapanış yolu: çalışanlar `Queued`'ya çekilir; baytlar, segmentler ve

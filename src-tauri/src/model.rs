@@ -1,6 +1,7 @@
 //! Veri modeli ve saf yardimci hesaplar (ag yok, test edilebilir).
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Tek parcanin altinda bolme yapmaya deger kabul edilen boyut.
@@ -208,17 +209,15 @@ pub struct Download {
     /// Giriş isteyen siteler için oturum çerezi (`name=value; ...`).
     /// Tarayıcı eklentisinden gelir.
     ///
-    /// **Serileştirilmez** (güvenlik): `Download` hem `downloads.json` kaydı
-    /// hem API/olay çıkışı (`GET /downloads`, SSE `/events`,
-    /// `downloads:changed`) için aynı `Serialize`'i kullanır; çerez doluyken
-    /// çıktıya karışıyordu ve token'sız yakalama sunucusundan (`127.0.0.1:6712`)
-    /// bile okunabiliyordu. Karşılığında çerez kalıcı değildir: uygulama
-    /// yeniden açılınca kaybolur, yeniden başlayan indirme giriş isteyen
-    /// kaynakta çerezsiz kalır (403 olabilir; kullanıcı bağlantıyı eklentiyle
-    /// yeniden ekler). Aynı çalışma içinde duraklat/devam ve yeniden deneme
-    /// çerezi bellekten kullanmaya devam eder. Eski `downloads.json` yine
-    /// okunur (`default`); ilk kayıtta alan dosyadan da bilinçli düşer.
-    #[serde(default, skip_serializing)]
+    /// Giriş isteyen siteler için oturum çerezi (`name=value; ...`).
+    ///
+    /// Diskte kalıcıdır (duraklat/devam ve yeniden açılışta aynı çerezle
+    /// sürsün) ama API/olay çıkışına **asla** çıkmaz: `Download` hem
+    /// `downloads.json` kaydı hem API/olay çıkışı (`GET /downloads`, SSE
+    /// `/events`, `downloads:changed`) için aynı `Serialize`'i kullanır;
+    /// bu yüzden tüm çıkış noktaları `sanitized_for_api()` klonunu kullanır.
+    /// `store.save()` orijinal kaydı yazar (çerez diskte kalır).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cookie: Option<String>,
     #[serde(default)]
     pub mime: Option<String>,
@@ -239,6 +238,23 @@ pub struct Download {
     /// Gecici hatadan sonra yeniden deneniyorsa dolu.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<Retry>,
+    /// Bu indirmeye özel hız limiti (KB/sn). `None` = küresel ayar,
+    /// `Some(0)` = sınırsız (küresel limiti de ezer). API'de görünür
+    /// (`null` = küresel).
+    #[serde(default)]
+    pub speed_limit_kbps: Option<u64>,
+    /// Bu zamandan önce indirme başlamaz (RFC 3339 metni). `None` = yok.
+    /// API'de görünür (`null` = yok).
+    #[serde(default)]
+    pub not_before: Option<String>,
+    /// Ek HTTP başlıkları. Diskte kalıcı (resume'da aynı başlıklar gerekir)
+    /// ama API çıkışına çıkmaz (`sanitized_for_api` temizler).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_headers: Option<BTreeMap<String, String>>,
+    /// Bu indirmeye özel proxy. `None` = küresel, `Some("")` = bu indirmede
+    /// proxy yok, `Some(v)` = o proxy. Diskte kalıcı, API çıkışına çıkmaz.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_url: Option<String>,
 }
 
 impl Download {
@@ -264,6 +280,41 @@ impl Download {
         }
         Some(remaining / self.speed_bps)
     }
+
+    /// API/olay çıkışı için güvenli klon: sır taşıyabilecek alanlar
+    /// (çerez, ek başlıklar, indirmeye özel proxy) temizlenir.
+    ///
+    /// Disk kaydı (`store.save()`) bu klonu **kullanmaz** — orijinal kayıt
+    /// kalıcıdır; temizlik yalnız çıkış noktalarında (klon üzerinde) yapılır.
+    pub fn sanitized_for_api(&self) -> Download {
+        let mut clone = self.clone();
+        clone.cookie = None;
+        clone.extra_headers = None;
+        clone.proxy_url = None;
+        clone
+    }
+}
+
+/// RFC 3339 metnini epoch saniyesine çevirir; ayrıştırılamazsa `None`.
+///
+/// Projede zaten `chrono` bağımlılığı var (doğrudan tarih ayrıştırıcı),
+/// bu yüzden el yazısı ayrıştırıcı yerine `chrono` kullanıldı: geçersiz
+/// ay/gün (ör. 13. ay, 30 Şubat) ve bozuk biçim reddedilir.
+pub fn parse_rfc3339_epoch(value: &str) -> Option<i64> {
+    let value = value.trim();
+    // chrono boşluk ayırıcısını da kabul ediyor; RFC 3339 'T' ister.
+    let bytes = value.as_bytes();
+    if bytes.len() < 11 || (bytes[10] != b'T' && bytes[10] != b't') {
+        return None;
+    }
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|dt| dt.timestamp())
+}
+
+/// Liste için `sanitized_for_api` kısayolu (çıkış noktaları bunu kullanır).
+pub fn sanitized_list_for_api(items: &[Download]) -> Vec<Download> {
+    items.iter().map(|d| d.sanitized_for_api()).collect()
 }
 
 /// Tum acik indirmelerin toplam soket butcesi. `connections` ayari dosya basina
@@ -577,6 +628,10 @@ mod tests {
             source: None,
             torrent_files: None,
             retry: None,
+            speed_limit_kbps: None,
+            not_before: None,
+            extra_headers: None,
+            proxy_url: None,
         };
         assert!((d.fraction() - 0.4).abs() < 1e-9);
         assert_eq!(d.eta_secs(), Some(6));
@@ -611,33 +666,99 @@ mod tests {
             source: None,
             torrent_files: None,
             retry: None,
+            speed_limit_kbps: None,
+            not_before: None,
+            extra_headers: None,
+            proxy_url: None,
         }
     }
 
-    /// Güvenlik (H1): oturum çerezi hiçbir JSON çıktısına karışmamalı —
-    /// `/downloads`, SSE `/events` ve `downloads:changed` aynı
-    /// serileştirmeyi kullanır ve yakalama sunucusu token'sızdır.
+    /// Güvenlik (H1): oturum çerezi API çıkışına (`sanitized_for_api`)
+    /// karışmamalı — `/downloads`, SSE `/events` ve `downloads:changed`
+    /// bu klonu kullanır ve yakalama sunucusu token'sızdır. Buna karşılık
+    /// disk serileştirmesinde (orijinal kayıt) çerez **kalıcıdır**: uygulama
+    /// yeniden açılınca duraklatılmış indirme çerezle sürer.
     #[test]
-    fn cookie_json_ciktisinda_yok() {
-        let d = ornek_indirme(Some("oturum=gizli-deger; baska=1".into()));
-        let json = serde_json::to_string(&d).unwrap();
-        assert!(!json.contains("\"cookie\""), "cookie alani cikmali: {json}");
-        assert!(
-            !json.contains("gizli-deger"),
-            "cookie degeri cikmali: {json}"
-        );
-        // Çerezin kendisi bellekten okunmaya devam eder (motor başlıkları).
-        assert_eq!(d.cookie.as_deref(), Some("oturum=gizli-deger; baska=1"));
+    fn cookie_api_ciktisinda_yok_ama_diskte_var() {
+        let mut d = ornek_indirme(Some("oturum=gizli-deger; baska=1".into()));
+        d.extra_headers = Some(BTreeMap::from([(
+            "X-Gizli".to_string(),
+            "baslik-degeri".to_string(),
+        )]));
+        d.proxy_url = Some("http://127.0.0.1:8080".into());
 
-        // Geriye uyumluluk: eski kayıttaki çerez yine yüklenir (dosya açılır),
-        // ama yeniden yazılırken çıktıya dönmez.
+        // API klonu: üç sır alanı da yok.
+        let temiz = d.sanitized_for_api();
+        let json = serde_json::to_string(&temiz).unwrap();
+        for alan in ["\"cookie\"", "\"extraHeaders\"", "\"proxyUrl\""] {
+            assert!(!json.contains(alan), "{alan} API ciktisina cikmali: {json}");
+        }
+        for deger in ["gizli-deger", "baslik-degeri", "127.0.0.1:8080"] {
+            assert!(
+                !json.contains(deger),
+                "{deger} API ciktisina cikmali: {json}"
+            );
+        }
+        assert!(temiz.cookie.is_none());
+        assert!(temiz.extra_headers.is_none());
+        assert!(temiz.proxy_url.is_none());
+        // Görünür alanlar API klonunda korunur.
+        assert!(json.contains("\"speedLimitKbps\":null"), "{json}");
+        assert!(json.contains("\"notBefore\":null"), "{json}");
+
+        // Orijinal kayıt diskte kalıcı: üç alan da serileştirmede var ve
+        // geri yüklenince aynen gelir.
+        let disk = serde_json::to_string(&d).unwrap();
+        assert!(
+            disk.contains("gizli-deger"),
+            "cookie diskte kalmali: {disk}"
+        );
+        assert!(
+            disk.contains("extraHeaders"),
+            "extraHeaders diskte kalmali: {disk}"
+        );
+        assert!(disk.contains("proxyUrl"), "proxyUrl diskte kalmali: {disk}");
+        let yuklenen: Download = serde_json::from_str(&disk).unwrap();
+        assert_eq!(
+            yuklenen.cookie.as_deref(),
+            Some("oturum=gizli-deger; baska=1")
+        );
+        assert_eq!(yuklenen.proxy_url.as_deref(), Some("http://127.0.0.1:8080"));
+
+        // Geriye uyumluluk: eski kayıttaki çerez yine yüklenir. (Disk JSON'unda
+        // cookie zaten var; yinelenen anahtar üretmemek için cookie'siz
+        // sanitize edilmiş JSON'a eklenir.)
         let eski = json.replacen('{', "{\"cookie\":\"oturum=eski-deger\",", 1);
         let yuklenen: Download = serde_json::from_str(&eski).unwrap();
         assert_eq!(yuklenen.cookie.as_deref(), Some("oturum=eski-deger"));
-        let yeniden = serde_json::to_string(&yuklenen).unwrap();
-        assert!(
-            !yeniden.contains("eski-deger"),
-            "eski cookie yeniden serilestirilirken cikmali: {yeniden}"
+        // Eski kayıtta yeni alanlar yoksa varsayılan (None) gelir.
+        assert_eq!(yuklenen.speed_limit_kbps, None);
+        assert_eq!(yuklenen.not_before, None);
+        assert_eq!(yuklenen.extra_headers, None);
+        assert_eq!(yuklenen.proxy_url, None);
+    }
+
+    #[test]
+    fn rfc3339_ayristirici_sinirlari() {
+        // Geçerli: Z, saat dilimi ofseti, kesirli saniye.
+        assert_eq!(parse_rfc3339_epoch("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_rfc3339_epoch("1970-01-01T03:00:00+03:00"), Some(0));
+        assert_eq!(
+            parse_rfc3339_epoch("2026-12-14T02:00:00+03:00"),
+            parse_rfc3339_epoch("2026-12-13T23:00:00Z")
         );
+        assert!(parse_rfc3339_epoch("2026-12-14T02:00:00.500Z").is_some());
+        // Geçersiz ay/gün/saat ve bozuk biçim reddedilir.
+        for kotu in [
+            "2026-13-14T02:00:00Z",
+            "2026-02-30T02:00:00Z",
+            "2026-12-14T25:00:00Z",
+            "2026-12-14",
+            "2026-12-14 02:00:00Z",
+            "yarin",
+            "",
+        ] {
+            assert_eq!(parse_rfc3339_epoch(kotu), None, "reddedilmeli: {kotu}");
+        }
     }
 }

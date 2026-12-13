@@ -495,6 +495,13 @@ impl Store {
     /// Kuyruktan baslatilacaklari sec: oncelik yok, en eski once.
     /// Torrent'ler kendi motorunda calisir, kuyruga girmez.
     pub fn take_queued(&mut self, limit: usize) -> Vec<String> {
+        self.take_queued_at(limit, chrono::Utc::now().timestamp())
+    }
+
+    /// `take_queued`'un saf çekirdeği: `now` epoch saniyesi dışarıdan verilir
+    /// (testler). `not_before` geleceğe ait kayıtlar atlanır; ayrıştırılamayan
+    /// `not_before` filtrelenmez (savunmacı: bozuk kayıt kuyruğu kilitlemez).
+    pub fn take_queued_at(&mut self, limit: usize, now: i64) -> Vec<String> {
         if limit == 0 {
             return Vec::new();
         }
@@ -502,6 +509,13 @@ impl Store {
             .items
             .iter()
             .filter(|d| d.status == Status::Queued && d.kind != crate::model::Kind::Torrent)
+            .filter(|d| match d.not_before.as_deref() {
+                Some(value) => match crate::model::parse_rfc3339_epoch(value) {
+                    Some(starts_at) => starts_at <= now,
+                    None => true,
+                },
+                None => true,
+            })
             .map(|d| (d.created_at, d.id.clone()))
             .collect();
         ids.sort_by_key(|(created, _)| *created);
@@ -554,6 +568,10 @@ mod tests {
             source: None,
             torrent_files: None,
             retry: None,
+            speed_limit_kbps: None,
+            not_before: None,
+            extra_headers: None,
+            proxy_url: None,
         }
     }
 
@@ -835,6 +853,44 @@ mod tests {
         assert_eq!(store.take_queued(5), vec!["a".to_string()]);
         assert_eq!(store.running_count(), 2);
         assert_eq!(store.take_queued(5), Vec::<String>::new());
+    }
+
+    #[test]
+    fn gelecekteki_not_before_secilemez_gecmis_secilir() {
+        // now = 1000 sn (1970-01-01T00:16:40Z). Sıra (created_at) bozulmamalı:
+        // gelecekteki kayıt en eski olsa bile atlanır, sonrakiler seçilir.
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path());
+
+        let mut gelecek = sample("gelecek");
+        gelecek.created_at = 10;
+        gelecek.not_before = Some("2030-01-01T00:00:00Z".into());
+
+        let mut gecmis = sample("gecmis");
+        gecmis.created_at = 20;
+        gecmis.not_before = Some("1970-01-01T00:00:00Z".into());
+
+        let mut yok = sample("yok");
+        yok.created_at = 30;
+
+        let mut bozuk = sample("bozuk");
+        bozuk.created_at = 40;
+        bozuk.not_before = Some("bozuk-tarih".into()); // savunmacı: filtrelenmez
+
+        store.items = vec![gelecek, gecmis, yok, bozuk];
+
+        let chosen = store.take_queued_at(10, 1000);
+        assert_eq!(
+            chosen,
+            vec!["gecmis".to_string(), "yok".to_string(), "bozuk".to_string()],
+            "gelecek atlanir, sira korunur"
+        );
+        assert_eq!(store.find("gelecek").unwrap().status, Status::Queued);
+        assert_eq!(store.find("gecmis").unwrap().status, Status::Downloading);
+
+        // Zaman gelince gelecekteki de seçilir.
+        let later = crate::model::parse_rfc3339_epoch("2030-01-01T00:00:00Z").unwrap();
+        assert_eq!(store.take_queued_at(10, later), vec!["gelecek".to_string()]);
     }
 
     #[test]
