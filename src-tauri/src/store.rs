@@ -329,17 +329,102 @@ pub struct Store {
     state_path: PathBuf,
 }
 
+/// `downloads.json` icin yedek yolu (`downloads.json.bak`).
+fn backup_path_for(state_path: &Path) -> PathBuf {
+    let mut name = state_path.as_os_str().to_owned();
+    name.push(".bak");
+    PathBuf::from(name)
+}
+
+/// Bozuk ya da ilerideki surumden olan durum dosyasini, ilk `save()` onu
+/// ezmeden once yedekler. Onceki yedek (`...bak`) bir kusak saklanir
+/// (`...bak.1`); boylece ard arda gelen iki bozulmada ilki de kaybolmaz.
+/// Yedekleme basarisizsa uyarir ve `None` doner; cagiran yine de bos
+/// listeyle devam eder (uygulama acilmalidir).
+fn backup_state_file(state_path: &Path) -> Option<PathBuf> {
+    let backup_path = backup_path_for(state_path);
+    if backup_path.exists() {
+        let mut previous = backup_path.as_os_str().to_owned();
+        previous.push(".1");
+        let _ = std::fs::rename(&backup_path, PathBuf::from(previous));
+    }
+    match std::fs::copy(state_path, &backup_path) {
+        Ok(_) => Some(backup_path),
+        Err(e) => {
+            eprintln!(
+                "[hydra] bozuk durum dosyasi yedeklenemedi ({}): {e}",
+                state_path.display()
+            );
+            None
+        }
+    }
+}
+
 impl Store {
     pub fn load(base_dir: &Path) -> Self {
         let state_path = base_dir.join("downloads.json");
-        let mut loaded: Persisted = std::fs::read_to_string(&state_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_else(|| Persisted {
+        // Dosya yoksa ilk acilis: sessizce varsayilanlar, yedek yok.
+        // Dosya var ama okunamiyor / parse edilemiyor / surumu ilerideyse:
+        // ham icerik once yedeklenir, sonra bos listeyle devam edilir.
+        // Boylece ilk save() bozuk dosyayi sessizce ezemez; veri yedekte.
+        let mut loaded: Persisted = match std::fs::read(&state_path) {
+            Ok(bytes) => match serde_json::from_slice::<Persisted>(&bytes) {
+                Ok(persisted) if persisted.version <= STATE_VERSION => persisted,
+                Ok(persisted) => {
+                    let backup = backup_state_file(&state_path);
+                    eprintln!(
+                        "[hydra] durum dosyasi bu surumden ileride (surum {} > {STATE_VERSION}); yedek: {}; bos listeyle baslaniyor",
+                        persisted.version,
+                        backup
+                            .as_deref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "yok".into())
+                    );
+                    Persisted {
+                        version: STATE_VERSION,
+                        settings: Settings::default(),
+                        items: Vec::new(),
+                    }
+                }
+                Err(e) => {
+                    let backup = backup_state_file(&state_path);
+                    eprintln!(
+                        "[hydra] durum dosyasi okunamadi ({}): {e}; yedek: {}; bos listeyle baslaniyor",
+                        state_path.display(),
+                        backup
+                            .as_deref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "yok".into())
+                    );
+                    Persisted {
+                        version: STATE_VERSION,
+                        settings: Settings::default(),
+                        items: Vec::new(),
+                    }
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Persisted {
                 version: STATE_VERSION,
                 settings: Settings::default(),
                 items: Vec::new(),
-            });
+            },
+            Err(e) => {
+                let backup = backup_state_file(&state_path);
+                eprintln!(
+                    "[hydra] durum dosyasi okunamadi ({}): {e}; yedek: {}; bos listeyle baslaniyor",
+                    state_path.display(),
+                    backup
+                        .as_deref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "yok".into())
+                );
+                Persisted {
+                    version: STATE_VERSION,
+                    settings: Settings::default(),
+                    items: Vec::new(),
+                }
+            }
+        };
 
         loaded.settings.normalize();
         // Uygulama kapanirken calisanlar "downloading" kalmis olabilir.
@@ -613,6 +698,104 @@ mod tests {
         let store = Store::load(dir.path());
         assert!(store.items.is_empty());
         assert_eq!(store.settings.max_concurrent, 3);
+    }
+
+    #[test]
+    fn bozuk_dosya_yedeklenir_ve_sonraki_kayit_yedegi_ezmez() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("downloads.json"), "{bozuk").unwrap();
+
+        let store = Store::load(dir.path());
+        assert!(
+            store.items.is_empty(),
+            "bozuk dosyada bos listeyle baslanmali"
+        );
+
+        let backup = dir.path().join("downloads.json.bak");
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            "{bozuk",
+            "ham icerik oldugu gibi yedeklenmeli"
+        );
+
+        // Ilk save() bos durumu yazar; yedek bozulmadan kalmali.
+        store.save().unwrap();
+        let saved = std::fs::read_to_string(dir.path().join("downloads.json")).unwrap();
+        assert!(
+            !saved.contains("{bozuk"),
+            "kayit gercek dosyayi guncellemeli"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            "{bozuk",
+            "save sonrasi da yedek korunmali (sessiz ezme yok)"
+        );
+    }
+
+    #[test]
+    fn gecerli_ve_ilk_acilis_dosyalarinda_yedek_olusturulmaz() {
+        // Ilk acilis: dosya yok, yedek de yok.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::load(dir.path());
+        assert!(store.items.is_empty());
+        assert!(
+            !dir.path().join("downloads.json.bak").exists(),
+            "dosya yokken yedek olusturulmamali"
+        );
+
+        // Gecerli dosya: kayit + yeniden yukleme, yedek yok.
+        let mut store = Store::load(dir.path());
+        store.items.push(sample("a"));
+        store.save().unwrap();
+        let reloaded = Store::load(dir.path());
+        assert_eq!(reloaded.items.len(), 1, "gecerli kayit korunmali");
+        assert!(
+            !dir.path().join("downloads.json.bak").exists(),
+            "gecerli dosyada yedek olusturulmamali"
+        );
+        assert!(
+            !dir.path().join("downloads.json.bak.1").exists(),
+            "gecerli dosyada kusak yedegi de olusturulmamali"
+        );
+    }
+
+    #[test]
+    fn ileri_surum_yedeklenir_ve_bos_baslar() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = r#"{"version":999,"settings":{"maxConcurrent":9},"items":[]}"#;
+        std::fs::write(dir.path().join("downloads.json"), raw).unwrap();
+
+        let store = Store::load(dir.path());
+        assert!(store.items.is_empty());
+        assert_eq!(
+            store.settings.max_concurrent, 3,
+            "anlasilmayan ileri surum uygulanmamali, varsayilana donulmeli"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("downloads.json.bak")).unwrap(),
+            raw,
+            "ilerideki sema sessizce ezilmeden yedeklenmeli"
+        );
+    }
+
+    #[test]
+    fn mevcut_yedek_bir_kusak_saklanir() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("downloads.json"), "{yeni-bozuk").unwrap();
+        std::fs::write(dir.path().join("downloads.json.bak"), "{eski-yedek").unwrap();
+
+        let store = Store::load(dir.path());
+        assert!(store.items.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("downloads.json.bak")).unwrap(),
+            "{yeni-bozuk",
+            "guncel yedek en son bozulana ait olmali"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("downloads.json.bak.1")).unwrap(),
+            "{eski-yedek",
+            "onceki yedek kaybolmamali"
+        );
     }
 
     #[test]
