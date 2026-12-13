@@ -381,9 +381,42 @@ async function main() {
     );
   }
 
-  // --- 6. latest.json -------------------------------------------------------
+  // --- 5b. Artefakt assert'i (manifest yazilmadan once) ---------------------
+  // Derleme aninda enjekte edilen endpoint/pubkey gercekten ikiliye gomulmus
+  // mu? Tauri yapilandirmayi ana app ikilisine ($ROOT/src-tauri/target/release/
+  // hydra-dl.exe) gomer; NSIS setup.exe bu ikiliyi sikistirarak sarar, o yuzden
+  // gomulme dogrulamasi app ikilisinde yapilir (yoksa setup.exe'ye dusulur).
+  // Biri tutmazsa kullanici seridi hic gormez ve hata ancak sahada anlasilir.
+  const pubkey = (await readFile(keyPubPath, "utf8")).trim();
+  if (!pubkey) throw new Error(`public key bos: ${keyPubPath}`);
+  const appBinaryPath = path.join(ROOT, "src-tauri", "target", "release", "hydra-dl.exe");
+  const binaryPath = (await exists(appBinaryPath)) ? appBinaryPath : exePath;
+  const binary = await readFile(binaryPath);
+  const endpointNeedle = Buffer.from("releases/latest/download/latest.json", "utf8");
+  if (!binary.includes(endpointNeedle)) {
+    throw new Error(
+      `artefakt dogrulamasi basarisiz: guncelleme adresi ikilide yok (${binaryPath}). ` +
+        "tauri.conf.json'a updater yapilandirmasi enjekte edilmeden mi derlendi?",
+    );
+  }
+  if (!binary.includes(Buffer.from(pubkey, "utf8"))) {
+    throw new Error(
+      `artefakt dogrulamasi basarisiz: public key ikilide yok (${binaryPath}). ` +
+        "Enjekte edilen yapilandirma derlemeye yansimamis olabilir.",
+    );
+  }
   const signature = (await readFile(sigPath, "utf8")).trim();
+  if (!signature) throw new Error(`imza bos: ${sigPath}`);
+  console.log("[release] artefakt dogrulandi: adres + public key ikilide");
+
+  // --- 6. latest.json -------------------------------------------------------
   const data = manifest(version, notes, signature, downloadUrl);
+  // (c) Manifest'e yazilacak imza, .sig dosyasinin icerigiyle birebir ayni.
+  const signatureOnDisk = (await readFile(sigPath, "utf8")).trim();
+  if (data.platforms["windows-x86_64"].signature !== signatureOnDisk) {
+    throw new Error("artefakt dogrulamasi basarisiz: manifest imzasi .sig dosyasindan farkli");
+  }
+  console.log("[release] artefakt dogrulandi: manifest imzasi .sig ile birebir ayni");
   await writeFile(manifestPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
   await writeFile(notesPath, `${notes}\n`, "utf8");
   console.log(`[release] manifest yazildi: ${manifestPath}`);

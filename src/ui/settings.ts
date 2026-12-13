@@ -9,9 +9,16 @@ import {
   type YtdlpUpdateCheck,
 } from "../api";
 import { normalizeLanguage, t, tt } from "../i18n";
+import {
+  clearSkippedVersion,
+  getLastCheck,
+  getSkippedVersion,
+  manualCheckForUpdate,
+} from "../updater";
 import { $ } from "./dom";
 import { formatBytes, formatUptime } from "./format";
 import { toast } from "./toast";
+import { updateHooks } from "./updatestrip";
 
 export interface SettingsDeps {
   getSettings(): Settings | null;
@@ -36,6 +43,11 @@ const setSpeed = $<HTMLInputElement>("#set-speed");
 const setAutoResume = $<HTMLInputElement>("#set-autoresume");
 const setNotify = $<HTMLInputElement>("#set-notify");
 const setUpdateCheck = $<HTMLInputElement>("#set-update-check");
+const checkUpdateNowBtn = $<HTMLButtonElement>("#check-update-now");
+const updateCheckStatus = $("#update-check-status");
+const skippedRow = $<HTMLElement>("#skipped-row");
+const skippedVersionText = $("#skipped-version");
+const showSkippedBtn = $<HTMLButtonElement>("#show-skipped");
 const setClipboardWatch = $<HTMLInputElement>("#set-clipboard-watch");
 const setScheduleStart = $<HTMLInputElement>("#set-schedule-start");
 const setScheduleEnd = $<HTMLInputElement>("#set-schedule-end");
@@ -62,6 +74,49 @@ const saveSettingsBtn = $<HTMLButtonElement>("#save-settings");
 const aboutInfo = $("#about-info");
 const stateInfo = $("#state-info");
 const languageSelect = $<HTMLSelectElement>("#set-language");
+
+function formatCheckWhen(at: number): string {
+  const date = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  return sameDay
+    ? `${t("bugün")} ${time}`
+    : `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()} ${time}`;
+}
+
+/** Son kontrol kaydı + atlanan sürüm satırını ayarlar ekranında tazeler. */
+function refreshUpdateCheckUi() {
+  const record = getLastCheck();
+  if (!record) {
+    updateCheckStatus.textContent = t("Henüz güncelleme kontrol edilmedi");
+    updateCheckStatus.className = "hint";
+  } else {
+    const when = formatCheckWhen(record.at);
+    const manualNote = record.manual ? ` (${t("manuel denetim")})` : "";
+    if (record.outcome === "error") {
+      updateCheckStatus.textContent = tt`Son kontrol: ${when} — hata: ${record.error ?? t("bilinmeyen hata")}` + manualNote;
+      updateCheckStatus.className = "hint warn";
+    } else if (record.outcome === "available") {
+      updateCheckStatus.textContent = tt`Son kontrol: ${when} — yeni sürüm var: ${record.version ?? ""}` + manualNote;
+      updateCheckStatus.className = "hint warn";
+    } else if (record.outcome === "skipped") {
+      updateCheckStatus.textContent = tt`Son kontrol: ${when} — yeni sürüm atlandı: ${record.version ?? ""}` + manualNote;
+      updateCheckStatus.className = "hint";
+    } else {
+      updateCheckStatus.textContent = tt`Son kontrol: ${when} — yeni sürüm yok` + manualNote;
+      updateCheckStatus.className = "hint ok";
+    }
+  }
+
+  const skipped = getSkippedVersion();
+  skippedRow.hidden = !skipped;
+  if (skipped) skippedVersionText.textContent = tt`Atlanan sürüm: ${skipped}`;
+}
 
 function bindSettingsForm(source: Settings, appInfo: AppInfo | null) {
   setDir.value = source.downloadDir;
@@ -106,6 +161,7 @@ function bindSettingsForm(source: Settings, appInfo: AppInfo | null) {
     ? `Sürüm ${appInfo.version} · çalışma süresi ${formatUptime(appInfo.uptimeSecs)}`
     : "";
   stateInfo.textContent = appInfo ? tt`Durum dosyası: ${appInfo.statePath}` : "";
+  refreshUpdateCheckUi();
 }
 
 export async function openSettings() {
@@ -309,6 +365,37 @@ export function initSettings(d: SettingsDeps) {
 
   // Seçim anında uygula (anında geri bildirim); kalıcı olması için Kaydet gerekir.
   languageSelect.addEventListener("change", () => deps?.applyLanguage(languageSelect.value));
+
+  checkUpdateNowBtn.addEventListener("click", async () => {
+    checkUpdateNowBtn.disabled = true;
+    updateCheckStatus.textContent = t("Kontrol ediliyor…");
+    updateCheckStatus.className = "hint";
+    try {
+      // Otomatik kontrol (`updateCheck=false`) kapalıyken de çalışır:
+      // kullanıcı açıkça bastı. Sonuç şeride (varsa) + durum metnine gider.
+      const result = await manualCheckForUpdate(updateHooks);
+      refreshUpdateCheckUi();
+      if (result.outcome === "error") {
+        toast(tt`Güncelleme kontrolü başarısız: ${result.error ?? t("bilinmeyen hata")}`, "error");
+      } else if (result.outcome === "none") {
+        toast(t("Yeni sürüm yok — güncel"), "success");
+      } else if (result.outcome === "skipped") {
+        toast(tt`Sürüm atlandı: ${result.version ?? ""}`, "info");
+      }
+      // "available": şerit zaten gösterildi (updateHooks.onAvailable).
+    } catch (err) {
+      toast(String(err), "error");
+      refreshUpdateCheckUi();
+    } finally {
+      checkUpdateNowBtn.disabled = false;
+    }
+  });
+
+  showSkippedBtn.addEventListener("click", () => {
+    clearSkippedVersion();
+    refreshUpdateCheckUi();
+    toast(t("Atlanan sürüm gösterilecek — bir sonraki kontrolde şerit çıkar"), "info");
+  });
 
   $("#settings-btn").addEventListener("click", () => void openSettings());
   $("#capture-pill").addEventListener("click", () => void openSettings());

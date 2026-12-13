@@ -53,6 +53,11 @@ export const updateHooks: UpdaterHooks = {
     setStripButtons(t("Yeniden dene"), true);
     showUpdateStrip(t(message), "error");
   },
+  onCheckError() {
+    // Bilinçli olarak boş: açılıştaki sessiz kontrolün hatası şeridi
+    // zorla açmaz. Hata son-kontrol kaydında durur; ayarlarda görünür ve
+    // manuel denemede kullanıcıya söylenir.
+  },
   onFailedBefore(pendingVersion) {
     // Yarım kalmış kurulumun sürümü "sunulan" sayılsın: "Sonra"ya basılırsa
     // `skipVersion` bunu hatırlar ve aynı oturumdaki 3 sn'lik kontrol şeridi

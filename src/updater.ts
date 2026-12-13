@@ -9,18 +9,24 @@ import { check, type DownloadEvent, type Update } from "@tauri-apps/plugin-updat
 import { api } from "./api";
 import {
   clearPending,
+  clearSkipped,
   installLooksFailed,
   percent,
+  readLastCheck,
   readPending,
   readSkipped,
   shouldPrompt,
+  writeLastCheck,
   writePending,
   writeSkipped,
+  type LastCheck,
   type Storage,
 } from "./updater-logic";
 
 /** Açılıştan sonra ilk kontrol gecikmesi (ms). Harness aynı değeri bekler. */
 export const STARTUP_CHECK_DELAY_MS = 3000;
+/** Açılış kontrolü hata verirse tek gecikmeli tekrar deneme (ms). */
+export const RETRY_DELAY_MS = 60_000;
 
 /** Kısa, kullanıcıya gösterilecek mesajlar (i18n anahtarı olarak da geçer). */
 const DOWNLOAD_FAILED = "Güncelleme indirilemedi — internet bağlantını kontrol et";
@@ -32,6 +38,11 @@ export type UpdaterHooks = {
   onInstalling(): void;
   onError(message: string): void;
   onFailedBefore(pendingVersion: string): void;
+  /**
+   * Kontrol (ağ) hatası. Açılışta şerit ASLA zorla açılmaz; hata kayda
+   * yazılır ve yalnız ayarlar/manuel denemede kullanıcıya gösterilir.
+   */
+  onCheckError?(message: string): void;
 };
 
 /**
@@ -68,6 +79,8 @@ let available: Update | null = null;
 let hooks: UpdaterHooks | null = null;
 /** Kurulum sürüyor mu? İkinci `installUpdate()` çağrısı erken döner. */
 let installing = false;
+/** Açılış hatasındaki tek seferlik gecikmeli tekrar planlandı mı? */
+let retryScheduled = false;
 
 /** `Update` kaynağını sessizce bırakır. */
 async function closeQuietly(update: Update): Promise<void> {
@@ -97,34 +110,101 @@ async function currentVersion(): Promise<string | null> {
   }
 }
 
+function recordLastCheck(record: LastCheck): LastCheck {
+  writeLastCheck(storage, record);
+  return record;
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error && err.message ? err.message : String(err);
+}
+
 /**
- * Sessiz güncelleme kontrolü (açılışta).
+ * Güncelleme kontrolü (açılışta sessiz; düğmeyle `manual`).
  *
- * Yeni sürüm yoksa ya da kullanıcı bu sürüm için "Sonra" dediyse hiçbir şey
- * yapmaz. Ağ hatasında da sessiz kalır: açılış kontrolü kullanıcıyı
- * rahatsız etmemeli.
+ * Her sonuç (var/yok/atlandı/hata) son-kontrol kaydına yazılır; yollar
+ * `main.ts`'ten bağımsız burada kalır. Ağ hatasında şerit açılmaz: hata
+ * `onCheckError` ile bildirilir (şerit bunu yutar) ve ayarlarda görünür.
+ * Açılış (manuel olmayan) hatasında **bir kez** 60 sn sonra tekrar denenir;
+ * tekrar da hata verirse döngü yok, kurulum akışı etkilenmez.
  */
-export async function checkForUpdate(consumer: UpdaterHooks): Promise<void> {
+export async function checkForUpdate(
+  consumer: UpdaterHooks,
+  options?: { manual?: boolean },
+): Promise<LastCheck> {
   hooks = consumer;
+  const manual = options?.manual === true;
+  const at = Date.now();
 
   let update: Update | null;
   try {
     update = await check();
-  } catch {
-    return;
+  } catch (err) {
+    const message = errorMessage(err);
+    const record = recordLastCheck({
+      at,
+      outcome: "error",
+      version: null,
+      error: message,
+      manual,
+    });
+    consumer.onCheckError?.(message);
+    if (!manual && !retryScheduled) {
+      retryScheduled = true;
+      setTimeout(() => {
+        // Tek seferlik deneme: manuel sayılır ki hata yine olursa ikinci
+        // zamanlayıcı kurulmasın (sonsuz döngü yok).
+        void checkForUpdate(consumer, { manual: true }).catch(() => {});
+      }, RETRY_DELAY_MS);
+    }
+    return record;
   }
   if (!update) {
     available = null;
-    return;
+    return recordLastCheck({ at, outcome: "none", version: null, error: null, manual });
   }
   if (!shouldPrompt(update.version, readSkipped(storage))) {
     await closeQuietly(update);
     available = null;
-    return;
+    return recordLastCheck({
+      at,
+      outcome: "skipped",
+      version: update.version,
+      error: null,
+      manual,
+    });
   }
 
   available = update;
+  const record = recordLastCheck({
+    at,
+    outcome: "available",
+    version: update.version,
+    error: null,
+    manual,
+  });
   consumer.onAvailable(update.version, update.body ?? "");
+  return record;
+}
+
+/** Ayarlar düğmesi: kullanıcı açıkça bastı, otomatik kontrol kapalıyken de koşar. */
+export async function manualCheckForUpdate(consumer: UpdaterHooks): Promise<LastCheck> {
+  return checkForUpdate(consumer, { manual: true });
+}
+
+/** Ayarlar ekranı için son kontrol kaydı (yoksa null). */
+export function getLastCheck(): LastCheck | null {
+  return readLastCheck(storage);
+}
+
+/** Ayarlar ekranı için "Sonra" denilen sürüm (yoksa null). */
+export function getSkippedVersion(): string | null {
+  return readSkipped(storage);
+}
+
+/** "Atlananı göster": kaydı temizler; bir sonraki kontrolde şerit çıkar. */
+export function clearSkippedVersion(): void {
+  clearSkipped(storage);
 }
 
 /**

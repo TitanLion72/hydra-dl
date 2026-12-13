@@ -206,6 +206,7 @@ export async function confirm() { return true; }
 export async function check() {
   const u = globalThis.__hydraUpdater ?? {};
   u.checks = (u.checks ?? 0) + 1;
+  if (u.checkError) throw new Error(u.checkError);
   if (!u.available) return null;
   return {
     version: u.version ?? "0.0.0",
@@ -1481,6 +1482,100 @@ export async function check() {
     const disabledChecks = await page.evaluate(() => globalThis.__hydraUpdater?.checks ?? 0);
     check(disabledChecks === 0, `ayar kapaliyken kontrol cagrilmadi (${disabledChecks})`);
     check(await page.locator("#update-strip").isHidden(), "ayar kapaliyken serit gizli");
+
+    // 6a) Manuel denetim: otomatik kapalıyken de düğme çalışır; son kontrol
+    //     durumu ayarlarda görünür. Sayfa hâlâ updateCheck=false mock'unda.
+    await page.evaluate(() => {
+      globalThis.__hydraUpdater.available = false;
+      delete globalThis.__hydraUpdater.checkError;
+    });
+    await page.click("#settings-btn");
+    await page.waitForSelector("#settings-drawer:not([hidden])", { timeout: 10_000 });
+    check(await page.locator("#check-update-now").isVisible(), "manuel denetle dugmesi gorunur");
+    const manualChecksBefore = await page.evaluate(() => globalThis.__hydraUpdater?.checks ?? 0);
+    await page.click("#check-update-now");
+    await page.waitForFunction(
+      (before) => (globalThis.__hydraUpdater?.checks ?? 0) > before,
+      manualChecksBefore,
+      { timeout: 10_000 },
+    );
+    await page.waitForFunction(
+      () =>
+        (document.querySelector("#update-check-status")?.textContent ?? "").includes("manuel denetim"),
+      null,
+      { timeout: 10_000 },
+    );
+    const manualNoneText = ((await page.locator("#update-check-status").textContent()) ?? "").trim();
+    check(manualNoneText.includes("Son kontrol"), `manuel yok durumu yazildi ('${manualNoneText}')`);
+    check(manualNoneText.includes("manuel denetim"), "durum metni manuel denetimi gosteriyor (otomatik kapali olsa da)");
+
+    // Hata: şerit zorla açılmaz; durum metni hatayı gösterir.
+    await page.evaluate(() => {
+      globalThis.__hydraUpdater.checkError = "mock ag hatasi";
+    });
+    const errorChecksBefore = await page.evaluate(() => globalThis.__hydraUpdater?.checks ?? 0);
+    await page.click("#check-update-now");
+    await page.waitForFunction(
+      (before) => (globalThis.__hydraUpdater?.checks ?? 0) > before,
+      errorChecksBefore,
+      { timeout: 10_000 },
+    );
+    await page.waitForFunction(
+      () => (document.querySelector("#update-check-status")?.textContent ?? "").includes("mock ag hatasi"),
+      null,
+      { timeout: 10_000 },
+    );
+    const manualErrorText = ((await page.locator("#update-check-status").textContent()) ?? "").trim();
+    check(manualErrorText.includes("hata"), `hata durumu metinde gorunur ('${manualErrorText}')`);
+    check(await page.locator("#update-strip").isHidden(), "kontrol hatasinda serit zorla acilmadi");
+
+    // Var: şerit çıkar, durum sürümü yazar; "Sonra"dan sonra atlanan satırı görünür.
+    await page.evaluate(() => {
+      delete globalThis.__hydraUpdater.checkError;
+      globalThis.__hydraUpdater.available = true;
+      globalThis.__hydraUpdater.version = "0.9.5";
+    });
+    const availChecksBefore = await page.evaluate(() => globalThis.__hydraUpdater?.checks ?? 0);
+    await page.click("#check-update-now");
+    await page.waitForFunction(
+      (before) => (globalThis.__hydraUpdater?.checks ?? 0) > before,
+      availChecksBefore,
+      { timeout: 10_000 },
+    );
+    await page.waitForSelector("#update-strip:not([hidden])", { timeout: 10_000 });
+    const stripText95 = ((await page.locator("#update-text").textContent()) ?? "").trim();
+    check(stripText95.includes("0.9.5"), `manuel denetimde serit surumu gosterdi ('${stripText95}')`);
+    await page.waitForFunction(
+      () => (document.querySelector("#update-check-status")?.textContent ?? "").includes("0.9.5"),
+      null,
+      { timeout: 10_000 },
+    );
+    ok("manuel denetim durumu surumu yazdi");
+
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#settings-drawer", { state: "hidden", timeout: 10_000 });
+    await page.click("#update-later");
+    check(await page.locator("#update-strip").isHidden(), "manuel bulunan surumde Sonra seridi kapatti");
+
+    await page.click("#settings-btn");
+    await page.waitForSelector("#settings-drawer:not([hidden])", { timeout: 10_000 });
+    await page.waitForFunction(
+      () => !(document.querySelector("#skipped-row")?.hidden ?? true),
+      null,
+      { timeout: 10_000 },
+    );
+    const skippedText = ((await page.locator("#skipped-version").textContent()) ?? "").trim();
+    check(skippedText.includes("0.9.5"), `atlanan surum satiri gorunur ('${skippedText}')`);
+    await page.click("#show-skipped");
+    await page.waitForFunction(() => document.querySelector("#skipped-row")?.hidden === true, null, {
+      timeout: 10_000,
+    });
+    const skippedAfterShow = await page.evaluate(() =>
+      window.localStorage.getItem("hydra.update.skipped"),
+    );
+    check(skippedAfterShow === null, `Goster atlanan kaydi temizledi (${skippedAfterShow})`);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#settings-drawer", { state: "hidden", timeout: 10_000 });
     apiPatch = "";
 
     // --- 6b. Tema: kontrast + odak halkasi + hareket tercihi --------------

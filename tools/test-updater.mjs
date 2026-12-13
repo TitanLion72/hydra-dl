@@ -6,9 +6,12 @@
 import {
   readSkipped,
   writeSkipped,
+  clearSkipped,
   readPending,
   writePending,
   clearPending,
+  readLastCheck,
+  writeLastCheck,
   shouldPrompt,
   percent,
   installLooksFailed,
@@ -45,6 +48,13 @@ eq("bos hafiza: atlanan yok", readSkipped(memory()), null);
   writeSkipped(s, "0.8.1");
   eq("atlanan surum yazilir", readSkipped(s), "0.8.1");
 }
+{
+  const s = memory();
+  writeSkipped(s, "0.8.1");
+  clearSkipped(s);
+  eq("atlanan surum temizlenir (Goster)", readSkipped(s), null);
+  eq("temizlik sonrasi serit geri gelir", shouldPrompt("0.8.1", readSkipped(s)), true);
+}
 eq("atlanan surum icin serit yok", shouldPrompt("0.8.1", "0.8.1"), false);
 eq("yeni surum icin serit var", shouldPrompt("0.8.2", "0.8.1"), true);
 eq("atlanan yoksa serit var", shouldPrompt("0.8.1", null), true);
@@ -69,6 +79,40 @@ eq("toplam sifirsa yuzde yok", percent(0, 0), null);
 eq("%100 ustune cikmaz", percent(120, 100), 100);
 eq("gecersiz toplam yuzde uretmez", percent(50, Number.NaN), null);
 eq("negatif indirme sifira kirpilir", percent(-5, 100), 0);
+
+// --- son kontrol kaydı ------------------------------------------------------
+eq("bos hafiza: son kontrol yok", readLastCheck(memory()), null);
+{
+  const s = memory();
+  writeLastCheck(s, { at: 1735689600000, outcome: "available", version: "0.9.0", error: null, manual: false });
+  const r = readLastCheck(s);
+  eq("son kontrol: var durumu yazilir", r?.outcome, "available");
+  eq("son kontrol: surum korunur", r?.version, "0.9.0");
+  eq("son kontrol: zaman damgasi korunur", r?.at, 1735689600000);
+  eq("son kontrol: manuel bayragi korunur", r?.manual, false);
+
+  writeLastCheck(s, { at: 1735689601000, outcome: "none", version: null, error: null, manual: true });
+  const none = readLastCheck(s);
+  eq("son kontrol: yok durumu uzerine yazilir", none?.outcome, "none");
+  eq("son kontrol: manuel denetim isaretlenir", none?.manual, true);
+
+  writeLastCheck(s, { at: 1735689602000, outcome: "error", version: null, error: "  ag hatasi  ", manual: false });
+  const err = readLastCheck(s);
+  eq("son kontrol: hata durumu yazilir", err?.outcome, "error");
+  eq("son kontrol: hata metni kirpilir", err?.error, "ag hatasi");
+
+  writeLastCheck(s, { at: 1735689603000, outcome: "skipped", version: "0.9.1", error: null, manual: false });
+  eq("son kontrol: atlandi durumu yazilir", readLastCheck(s)?.outcome, "skipped");
+}
+{
+  const s = memory();
+  s.setItem("hydra.update.lastCheck", "{bozuk json");
+  eq("son kontrol: bozuk kayit null", readLastCheck(s), null);
+  s.setItem("hydra.update.lastCheck", JSON.stringify({ at: 1, outcome: "bilinmiyor" }));
+  eq("son kontrol: gecersiz sonuc null", readLastCheck(s), null);
+  s.setItem("hydra.update.lastCheck", JSON.stringify({ outcome: "none" }));
+  eq("son kontrol: zaman damgasiz kayit null", readLastCheck(s), null);
+}
 
 console.log(`\nSONUC: ${fail === 0 ? "PASS" : `FAIL (${fail})`} (${pass} geçti, ${fail} kaldı)`);
 process.exit(fail === 0 ? 0 : 1);

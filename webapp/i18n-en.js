@@ -486,4 +486,21 @@ export const EN = {
     "Could not download the update — check your internet connection",
   "Güncelleme tamamlanmadı — yeniden dene": "Update did not complete — try again",
 
+  // --- Güncelleme kontrolü (ayarlar) --------------------------------------
+  "Şimdi güncelleme denetle": "Check for updates now",
+  "Göster": "Show",
+  "bugün": "today",
+  "manuel denetim": "manual check",
+  "Henüz güncelleme kontrol edilmedi": "No update check yet",
+  "Son kontrol: %1 — hata: %2": "Last check: %1 — error: %2",
+  "Son kontrol: %1 — yeni sürüm var: %2": "Last check: %1 — new version available: %2",
+  "Son kontrol: %1 — yeni sürüm atlandı: %2": "Last check: %1 — new version skipped: %2",
+  "Son kontrol: %1 — yeni sürüm yok": "Last check: %1 — no new version",
+  "Atlanan sürüm: %1": "Skipped version: %1",
+  "Güncelleme kontrolü başarısız: %1": "Update check failed: %1",
+  "Yeni sürüm yok — güncel": "No new version — up to date",
+  "Sürüm atlandı: %1": "Version skipped: %1",
+  "Atlanan sürüm gösterilecek — bir sonraki kontrolde şerit çıkar":
+    "The skipped version will be shown — the strip appears on the next check",
+
 };
