@@ -1,6 +1,12 @@
 /* İnceleme paneli (format / kalite seçimi). `main.ts`'ten ayrıldı; davranış aynı.
    Dış bağımlılıklar `initInspect` ile verilir (oturum klasörü, URL alanı, klasör seçici). */
-import { api, type ProbeResult, type TorrentFile, type TorrentListing } from "../api";
+import {
+  api,
+  type AddOptionsResult,
+  type ProbeResult,
+  type TorrentFile,
+  type TorrentListing,
+} from "../api";
 import { t, tt } from "../i18n";
 import { $, escapeAttr, escapeHtml } from "./dom";
 import { renderFileList, selectedIndexes } from "./filelist";
@@ -14,6 +20,12 @@ export interface InspectDeps {
   getFallbackDir(): string;
   clearUrl(): void;
   pickDir(): Promise<boolean>;
+  /**
+   * Ekleme çubuğundaki indirme-başı seçenekler. Bağlı değilse (ya da sonuçta
+   * hata varsa) İndir ya hiç seçenek göndermez ya da hatada durur — panel
+   * açıkken çubukta geçersiz başlık yazmak sessizce yutulmaz.
+   */
+  getOptions?(): AddOptionsResult | undefined;
 }
 
 let deps: InspectDeps | null = null;
@@ -233,6 +245,13 @@ export function initInspect(d: InspectDeps) {
         }
         files = selectedIndexes(probeFiles);
       }
+      // Ekleme çubuğundaki indirme-başı seçenekler de buradan gitsin;
+      // geçersiz alan (ör. bozuk başlık satırı) gönderimi durdurur.
+      const optResult = deps?.getOptions?.();
+      if (optResult?.error) {
+        toast(optResult.error, "error");
+        return;
+      }
       await api.add({
         url: probeState.url,
         filename: probeFilename.value.trim() || undefined,
@@ -247,6 +266,7 @@ export function initInspect(d: InspectDeps) {
               : undefined,
         files,
         dir: deps?.getSessionDir() ?? undefined,
+        ...(optResult?.options ?? {}),
       });
       toast(files ? tt`${files.length} dosya indirilecek` : t("Kuyruğa eklendi"), "success");
       closeProbe();

@@ -166,6 +166,32 @@ export const EN = {
   "HTTPS kullan (kendinden imzalı sertifika)": "Use HTTPS (self-signed certificate)",
   "Torrent motoru açık (magnet + .torrent)": "Torrent engine enabled (magnet + .torrent)",
   "Proxy (isteğe bağlı)": "Proxy (optional)",
+
+  // --- İndirme başına seçenekler (ekleme çubuğu) ----------------------------
+  "Hız limiti (KB/s; boş = genel ayar, 0 = sınırsız)":
+    "Speed limit (KB/s; empty = global setting, 0 = unlimited)",
+  "Bağlantı sayısı (1–16; boş = genel ayar)": "Connections (1–16; empty = global setting)",
+  "Duraklatılmış başlat": "Start paused",
+  "Başlangıç zamanı (boş = hemen)": "Start time (empty = immediately)",
+  "Proxy (bu indirme)": "Proxy (this download)",
+  "Genel ayar": "Global setting",
+  "Proxy yok": "No proxy",
+  "Özel proxy…": "Custom proxy…",
+  "Genel = küresel ayar · Yok = bu indirmede proxy kapalı.":
+    "Global = global setting · None = proxy off for this download.",
+  "Ek başlıklar (her satır: Ad: değer)": "Extra headers (one per line: Name: value)",
+  "En fazla 32 ek başlık gönderilebilir": "At most 32 extra headers can be sent",
+  "Ek başlık satırı %1 geçersiz: Ad: değer biçimi gerekli":
+    "Extra header line %1 is invalid: Name: value format required",
+  "Ek başlık adı geçersiz (satır %1): %2": "Invalid extra header name (line %1): %2",
+  "Ek başlık değeri çok uzun (satır %1)": "Extra header value too long (line %1)",
+  "Hız limiti 0–10000000 aralığında tam sayı olmalı":
+    "Speed limit must be a whole number between 0–10000000",
+  "Bağlantı sayısı 1–16 aralığında tam sayı olmalı":
+    "Connection count must be a whole number between 1–16",
+  "Başlangıç zamanı geçerli bir tarih olmalı": "Start time must be a valid date",
+  "Özel proxy seçildi ama adres boş — adres yaz ya da Genel ayar'ı seç":
+    "Custom proxy selected but the address is empty — enter an address or pick Global setting",
   "Medya (yt-dlp)": "Media (yt-dlp)",
   "yt-dlp yolu (boş = otomatik bul)": "yt-dlp path (empty = auto-detect)",
   "Yedekleme": "Backup",

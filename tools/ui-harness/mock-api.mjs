@@ -469,7 +469,8 @@ window.__hydraMock = {
   probe: PROBE_RESULT,
   pushList: () => {
     if (!listHandler) return false;
-    listHandler(DOWNLOADS.map((item) => ({ ...item })));
+    // Yeni alanlar gerçek backend'de her kayıtta var (`null` = küresel ayar).
+    listHandler(DOWNLOADS.map((item) => ({ speedLimitKbps: null, notBefore: null, ...item })));
     return true;
   },
   /**

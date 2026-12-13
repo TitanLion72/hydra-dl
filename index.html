@@ -71,6 +71,37 @@
                 </div>
               </div>
               <label class="field">
+                <span>Hız limiti (KB/s; boş = genel ayar, 0 = sınırsız)</span>
+                <input id="opt-speed" type="number" min="0" max="10000000" step="1" spellcheck="false" />
+              </label>
+              <label class="field">
+                <span>Bağlantı sayısı (1–16; boş = genel ayar)</span>
+                <input id="opt-connections" type="number" min="1" max="16" step="1" spellcheck="false" />
+              </label>
+              <label class="switch">
+                <input id="opt-start-paused" type="checkbox" />
+                <span class="track"></span>
+                <span>Duraklatılmış başlat</span>
+              </label>
+              <label class="field">
+                <span>Başlangıç zamanı (boş = hemen)</span>
+                <input id="opt-not-before" type="datetime-local" spellcheck="false" />
+              </label>
+              <div class="field">
+                <span>Proxy (bu indirme)</span>
+                <select id="opt-proxy-mode">
+                  <option value="global">Genel ayar</option>
+                  <option value="none">Proxy yok</option>
+                  <option value="custom">Özel proxy…</option>
+                </select>
+                <input id="opt-proxy" type="text" spellcheck="false" placeholder="http://127.0.0.1:8080" disabled />
+                <p class="hint">Genel = küresel ayar · Yok = bu indirmede proxy kapalı.</p>
+              </div>
+              <label class="field">
+                <span>Ek başlıklar (her satır: Ad: değer)</span>
+                <textarea id="opt-headers" rows="3" spellcheck="false" placeholder="User-Agent: HydraDL/1.0"></textarea>
+              </label>
+              <label class="field">
                 <span>Toplu</span>
                 <button type="button" class="ghost" id="bulk-btn">Birden çok bağlantı ekle…</button>
               </label>

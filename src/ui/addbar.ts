@@ -1,9 +1,9 @@
 /* Ekleme çubuğu: URL ekleme, Seçenekler menüsü ve klasör seçimi.
    `main.ts`'ten ayrıldı; davranış aynı. Oturum klasörü bağlamla gelir. */
 import { open } from "@tauri-apps/plugin-dialog";
-import { api } from "../api";
+import { api, type AddOptionsInput, type AddOptionsResult } from "../api";
 import { parseLinkList } from "../links";
-import { t } from "../i18n";
+import { t, tt } from "../i18n";
 import { $ } from "./dom";
 import { openBulk } from "./bulk";
 import { syncProbeDir } from "./inspect";
@@ -28,6 +28,130 @@ const optionsBtn = $<HTMLButtonElement>("#options-btn");
 const optionsPop = $<HTMLElement>("#options-pop");
 const optionsLabel = $("#options-label");
 const targetDirReset = $<HTMLButtonElement>("#target-dir-reset");
+const optSpeed = $<HTMLInputElement>("#opt-speed");
+const optConnections = $<HTMLInputElement>("#opt-connections");
+const optStartPaused = $<HTMLInputElement>("#opt-start-paused");
+const optNotBefore = $<HTMLInputElement>("#opt-not-before");
+const optProxyMode = $<HTMLSelectElement>("#opt-proxy-mode");
+const optProxy = $<HTMLInputElement>("#opt-proxy");
+const optHeaders = $<HTMLTextAreaElement>("#opt-headers");
+
+/** Ek başlık satırlarının üst sınırı (backend de 32 üstünü reddeder). */
+export const MAX_HEADER_LINES = 32;
+
+/**
+ * "Ad: değer" satırlarını başlık nesnesine çevirir (saf). Boş satırlar
+ * atlanır; ilk `:` iki noktadan bölünür (değerin kendisi `:` içerebilir).
+ * Biçimi bozuk satır, geçersiz ad ya da 32 satır üstü sessizce yutulmaz:
+ * hata metni döner ve çağıran gönderimi durdurur. Yinelenen ad son satırda
+ * kalan değerle yazılır.
+ */
+export function parseHeadersText(
+  text: string,
+): { headers: Record<string, string> } | { error: string } {
+  const headers: Record<string, string> = {};
+  let count = 0;
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    count += 1;
+    const lineNo = i + 1;
+    if (count > MAX_HEADER_LINES) {
+      return { error: t("En fazla 32 ek başlık gönderilebilir") };
+    }
+    const idx = line.indexOf(":");
+    if (idx <= 0) {
+      return { error: tt`Ek başlık satırı ${lineNo} geçersiz: Ad: değer biçimi gerekli` };
+    }
+    const name = line.slice(0, idx).trim();
+    const value = line.slice(idx + 1).trim();
+    // HTTP token karakterleri: backend de boşluk/`:`/NUL içeren adı reddeder.
+    if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) {
+      return { error: tt`Ek başlık adı geçersiz (satır ${lineNo}): ${name}` };
+    }
+    if (value.length > 8 * 1024) {
+      return { error: tt`Ek başlık değeri çok uzun (satır ${lineNo})` };
+    }
+    headers[name] = value;
+  }
+  return { headers };
+}
+
+/** Herhangi bir indirme-başı seçenek alanı dolu mu? (gösterge noktası için) */
+function hasOptionValues(): boolean {
+  return (
+    optSpeed.value.trim() !== "" ||
+    optConnections.value.trim() !== "" ||
+    optStartPaused.checked ||
+    optNotBefore.value !== "" ||
+    optProxyMode.value !== "global" ||
+    optHeaders.value.trim() !== ""
+  );
+}
+
+/**
+ * Popover'daki alanları okur. Boş alanlar gönderilmez (küresel ayar geçerli
+ * kalır); dolu ama geçersiz alan hata döner — sessizce düşürülmez.
+ * Proxy üç durumludur: Genel (alan yok) · Yok (`""`) · Özel (metin).
+ */
+export function tryGetAddOptions(): AddOptionsResult {
+  const options: AddOptionsInput = {};
+
+  const speedRaw = optSpeed.value.trim();
+  if (speedRaw !== "") {
+    const speed = Number(speedRaw);
+    if (!Number.isInteger(speed) || speed < 0 || speed > 10_000_000) {
+      return { error: t("Hız limiti 0–10000000 aralığında tam sayı olmalı") };
+    }
+    options.speedLimitKbps = speed;
+  }
+
+  const connRaw = optConnections.value.trim();
+  if (connRaw !== "") {
+    const conn = Number(connRaw);
+    if (!Number.isInteger(conn) || conn < 1 || conn > 16) {
+      return { error: t("Bağlantı sayısı 1–16 aralığında tam sayı olmalı") };
+    }
+    options.connections = conn;
+  }
+
+  if (optStartPaused.checked) options.startPaused = true;
+
+  if (optNotBefore.value !== "") {
+    const when = new Date(optNotBefore.value);
+    if (Number.isNaN(when.getTime())) {
+      return { error: t("Başlangıç zamanı geçerli bir tarih olmalı") };
+    }
+    options.notBefore = when.toISOString();
+  }
+
+  if (optProxyMode.value === "none") {
+    options.proxyUrl = "";
+  } else if (optProxyMode.value === "custom") {
+    const proxy = optProxy.value.trim();
+    if (proxy === "") {
+      return { error: t("Özel proxy seçildi ama adres boş — adres yaz ya da Genel ayar'ı seç") };
+    }
+    options.proxyUrl = proxy;
+  }
+
+  const parsed = parseHeadersText(optHeaders.value);
+  if ("error" in parsed) return { error: parsed.error };
+  if (Object.keys(parsed.headers).length > 0) options.headers = parsed.headers;
+
+  return { options: Object.keys(options).length > 0 ? options : undefined };
+}
+
+/**
+ * Dolu seçenekler; hiçbiri dolu değilse (ya da bir alan geçersizse)
+ * `undefined`. Geçersiz alanı ayırt etmek için `tryGetAddOptions` kullanın —
+ * İncele akışı engellemek için onu bağlar.
+ */
+export function getAddOptions(): AddOptionsInput | undefined {
+  const result = tryGetAddOptions();
+  return result.error ? undefined : result.options;
+}
 
 /** Seçilen klasörü gösterir; seçim yoksa varsayılan indirme klasörü yazılır. */
 export function paintTargetDir() {
@@ -42,7 +166,8 @@ export function paintTargetDir() {
   optionsLabel.textContent = custom
     ? (sessionDir!.split(/[\\/]/).filter(Boolean).pop() || t("Seçenekler"))
     : t("Seçenekler");
-  optionsBtn.classList.toggle("has-value", custom);
+  // İndirme-başı seçenek doluysa da gösterge işaretlensin (popover kapalıyken belli olsun).
+  optionsBtn.classList.toggle("has-value", custom || hasOptionValues());
   targetDirReset.hidden = !custom;
 }
 
@@ -104,12 +229,19 @@ async function addFromForm() {
       return;
     }
     const media = kind === "file" ? false : kind === "media" ? true : undefined;
+    // İndirme-başı seçenekler: geçersiz alan gönderimi durdurur (sessiz drop yok).
+    const optResult = tryGetAddOptions();
+    if (optResult.error) {
+      toast(optResult.error, "error");
+      return;
+    }
     // Kisa yoldan ekleme: kullanici format secmezse en iyi kaliteyle iner.
     // Panel istenirse "Seçenekler" düğmesi probe akışını açar.
     await api.add({
       url,
       ...(media === undefined ? {} : { media }),
       dir: deps.getSessionDir() ?? undefined,
+      ...(optResult.options ?? {}),
     });
     urlInput.value = "";
     toast("Kuyruğa eklendi", "success");
@@ -138,6 +270,16 @@ export function initAddBar(d: AddBarDeps) {
     const target = event.target as Node;
     if (!optionsPop.contains(target) && !optionsBtn.contains(target)) setOptionsOpen(false);
   });
+
+  // Proxy modu "Özel" değilken adres alanı kilitli (üç durum gezinmesi net olsun).
+  optProxyMode.addEventListener("change", () => {
+    optProxy.disabled = optProxyMode.value !== "custom";
+    paintTargetDir();
+  });
+  for (const field of [optSpeed, optConnections, optStartPaused, optNotBefore, optProxy, optHeaders]) {
+    field.addEventListener("input", () => paintTargetDir());
+    field.addEventListener("change", () => paintTargetDir());
+  }
 
   targetDirBtn.addEventListener("click", () => void pickTargetDir());
   targetDirReset.addEventListener("click", () => {

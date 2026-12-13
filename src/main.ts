@@ -23,7 +23,7 @@ import { openDetail } from "./ui/detail";
 import { initInspect, openProbe } from "./ui/inspect";
 import { initBulk } from "./ui/bulk";
 import { initToolbar, render, visibleDownloads } from "./ui/toolbar";
-import { initAddBar, paintTargetDir, pickTargetDir } from "./ui/addbar";
+import { initAddBar, paintTargetDir, pickTargetDir, tryGetAddOptions } from "./ui/addbar";
 import { updateCapture } from "./ui/capture";
 import { startClipboardWatch } from "./ui/clipboard";
 import { updateHooks } from "./ui/updatestrip";
@@ -86,6 +86,7 @@ initInspect({
     urlInput.value = "";
   },
   pickDir: () => pickTargetDir(),
+  getOptions: () => tryGetAddOptions(),
 });
 
 async function probeAndOpen() {

@@ -79,6 +79,10 @@ export interface Download {
   createdAt: number;
   finishedAt: number | null;
   connections: number;
+  /** Bu indirme için özel hız limiti (KB/s); `null` = küresel ayar. `0` = sınırsız. */
+  speedLimitKbps: number | null;
+  /** Bu indirmeden önce indirme başlamaz (RFC 3339); `null` = kısıt yok. */
+  notBefore: string | null;
   referer: string | null;
   mime: string | null;
   filePath: string | null;
@@ -214,7 +218,34 @@ export interface ProbeResult {
   warnings: string[];
 }
 
-export interface AddArgs {
+/**
+ * İndirme başına seçenekler (docs/API.md §"İndirme başına seçenekler").
+ * Alan yoksa küresel ayar geçerli; dolu değer yalnız bu indirmeyi etkiler.
+ * Tauri komutu alan adlarıyla birebir: Rust `snake_case` → JS `camelCase`
+ * (`speed_limit_kbps` → `speedLimitKbps`, `start_paused` → `startPaused`, …).
+ */
+export interface AddOptionsInput {
+  /** KB/s; `0` = sınırsız (küresel limiti de ezer). Aralık 0..=10_000_000. */
+  speedLimitKbps?: number;
+  /** Parçalı indirmede eşzamanlı bağlantı sayısı. Aralık 1..=16. */
+  connections?: number;
+  /** `true` ise kayıt duraklatılmış başlar. */
+  startPaused?: boolean;
+  /** RFC 3339; bu zamandan önce indirme başlamaz. */
+  notBefore?: string;
+  /** Ek HTTP başlıkları (en fazla 32). */
+  headers?: Record<string, string>;
+  /** Bu indirme için proxy; `""` = bu indirmede proxy yok. */
+  proxyUrl?: string;
+}
+
+/** Ekleme çubuğu seçeneklerinin okunması: ya seçenekler ya da tek hata metni. */
+export interface AddOptionsResult {
+  options?: AddOptionsInput;
+  error?: string;
+}
+
+export interface AddArgs extends AddOptionsInput {
   url: string;
   dir?: string;
   filename?: string;

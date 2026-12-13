@@ -785,6 +785,144 @@ export async function check() {
     );
     await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
 
+    // --- 4d. Indirme-basi secenekler (Secenekler popover'i) -----------------
+    // Bos alan gonderilmez (kusursuzluk: kuresel ayar aynen kalir); dolu 6 alan
+    // dogrudan Ekle'de de Incele uzerinden de `api.add` yukune gider; bozuk
+    // baslik satiri gonderimi durdurur + toast gosterir (sessiz drop yok).
+    const optKeys = ["speedLimitKbps", "connections", "startPaused", "notBefore", "headers", "proxyUrl"];
+
+    // (b) Bos secenekler: hicbir alan yukte olmamali.
+    const beforeOptEmpty = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.fill("#url-input", "https://ornek.test/bos.zip");
+    await page.click("#add-btn");
+    await page.waitForFunction(
+      (before) => window.__hydraCalls.add.length > before,
+      beforeOptEmpty,
+      { timeout: 10_000 },
+    );
+    const emptySent = await page.evaluate(() => window.__hydraCalls.add.at(-1));
+    check(
+      optKeys.every((key) => !(key in emptySent)),
+      `bos secenekler yukte yok (${optKeys.filter((k) => k in emptySent).join(",") || "temiz"})`,
+    );
+
+    // (a) Altisi da dolu: hiz + baglanti + duraklat + zaman + ozel proxy + basliklar.
+    await page.click("#options-btn");
+    await page.waitForSelector("#options-pop:not([hidden])", { timeout: 5_000 });
+    await page.fill("#opt-speed", "512");
+    await page.fill("#opt-connections", "4");
+    await page.locator("label.switch:has(#opt-start-paused)").click();
+    await page.fill("#opt-not-before", "2026-12-20T02:00");
+    await page.selectOption("#opt-proxy-mode", "custom");
+    await page.fill("#opt-proxy", "http://127.0.0.1:8080");
+    await page.fill("#opt-headers", "User-Agent: HydraTest/1.0\nX-Imza: a:b");
+    check(await page.locator("#opt-start-paused").isChecked(), "duraklatma kutusu isaretli");
+    await page.click("body", { position: { x: 5, y: 300 } });
+    await page.waitForSelector("#options-pop", { state: "hidden", timeout: 5_000 });
+
+    const beforeOpt = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.fill("#url-input", "https://ornek.test/opt.zip");
+    await page.click("#add-btn");
+    await page.waitForFunction(
+      (before) => window.__hydraCalls.add.length > before,
+      beforeOpt,
+      { timeout: 10_000 },
+    );
+    const optSent = await page.evaluate(() => window.__hydraCalls.add.at(-1));
+    const expectedNotBefore = await page.evaluate(() => new Date("2026-12-20T02:00").toISOString());
+    check(optSent.speedLimitKbps === 512, `hiz limiti yukte (${optSent.speedLimitKbps})`);
+    check(optSent.connections === 4, `baglanti sayisi yukte (${optSent.connections})`);
+    check(optSent.startPaused === true, `duraklat baslat yukte (${optSent.startPaused})`);
+    check(
+      optSent.notBefore === expectedNotBefore,
+      `baslangic zamani RFC3339 yukte (${optSent.notBefore})`,
+    );
+    check(
+      optSent.proxyUrl === "http://127.0.0.1:8080",
+      `ozel proxy yukte (${optSent.proxyUrl})`,
+    );
+    check(
+      optSent.headers?.["User-Agent"] === "HydraTest/1.0" &&
+        optSent.headers?.["X-Imza"] === "a:b",
+      `ek basliklar cozumlenip yukte (${JSON.stringify(optSent.headers)})`,
+    );
+    await shot("02c-add-options.png");
+
+    // (c) Gecersiz baslik satiri: popover kapanip acilinca degerler korunur;
+    // bozuk satir `api.add` cagirmaz, hata toast'ta gorunur.
+    await page.click("#options-btn");
+    await page.waitForSelector("#options-pop:not([hidden])", { timeout: 5_000 });
+    check(
+      (await page.locator("#opt-speed").inputValue()) === "512",
+      "popover kapanip acilinca secenek degerleri korunuyor",
+    );
+    await page.fill("#opt-headers", "Basliksiz satir");
+    await page.click("body", { position: { x: 5, y: 300 } });
+    const beforeBadHeader = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.fill("#url-input", "https://ornek.test/opt2.zip");
+    await page.click("#add-btn");
+    await page.waitForTimeout(400);
+    check(
+      (await page.evaluate(() => window.__hydraCalls.add.length)) === beforeBadHeader,
+      "gecersiz baslik satiri api.add cagirmadi (gonderim durdu)",
+    );
+    check(
+      await page.evaluate(() =>
+        [...document.querySelectorAll("#toasts > *")].some((el) =>
+          (el.textContent ?? "").includes("Ek başlık satırı"),
+        ),
+      ),
+      "gecersiz baslik hatasi toast'ta gorunuyor",
+    );
+
+    // (d) Incele uzerinden indirme de ayni secenekleri tasir; proxy modu bu
+    // kez "Yok" -> `proxyUrl: ""` gider (bu indirmede proxy kapali).
+    await page.click("#options-btn");
+    await page.waitForSelector("#options-pop:not([hidden])", { timeout: 5_000 });
+    await page.fill("#opt-headers", "User-Agent: HydraTest/1.0");
+    await page.selectOption("#opt-proxy-mode", "none");
+    await page.click("body", { position: { x: 5, y: 300 } });
+
+    await page.fill("#url-input", PROBE_URL);
+    await page.click("#probe-btn");
+    await page.waitForSelector("#probe-sheet:not([hidden])", { timeout: 20_000 });
+    await page.waitForSelector("#probe-formats .format-row", { timeout: 20_000 });
+    const beforeInspectOpt = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.click("#probe-download");
+    await page.waitForFunction(
+      (before) => window.__hydraCalls.add.length > before,
+      beforeInspectOpt,
+      { timeout: 10_000 },
+    );
+    const inspectSent = await page.evaluate(() => window.__hydraCalls.add.at(-1));
+    check(inspectSent.speedLimitKbps === 512, `incele: hiz limiti yukte (${inspectSent.speedLimitKbps})`);
+    check(inspectSent.connections === 4, `incele: baglanti sayisi yukte (${inspectSent.connections})`);
+    check(inspectSent.startPaused === true, `incele: duraklat baslat yukte (${inspectSent.startPaused})`);
+    check(
+      inspectSent.notBefore === expectedNotBefore,
+      `incele: baslangic zamani yukte (${inspectSent.notBefore})`,
+    );
+    check(inspectSent.proxyUrl === "", `incele: proxy yok modu bos metin gitti (${JSON.stringify(inspectSent.proxyUrl)})`);
+    check(
+      inspectSent.headers?.["User-Agent"] === "HydraTest/1.0",
+      `incele: ek basliklar yukte (${JSON.stringify(inspectSent.headers)})`,
+    );
+    await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
+
+    // Temizlik: alanlari bosalt ki sonraki senaryolar etkilenmesin.
+    await page.click("#options-btn");
+    await page.waitForSelector("#options-pop:not([hidden])", { timeout: 5_000 });
+    await page.fill("#opt-speed", "");
+    await page.fill("#opt-connections", "");
+    if (await page.locator("#opt-start-paused").isChecked()) {
+      await page.locator("label.switch:has(#opt-start-paused)").click();
+    }
+    await page.fill("#opt-not-before", "");
+    await page.selectOption("#opt-proxy-mode", "global");
+    await page.fill("#opt-headers", "");
+    await page.click("body", { position: { x: 5, y: 300 } });
+    ok("indirme-basi secenek senaryolari temizlendi");
+
     // --- 5. Ayarlar --------------------------------------------------------
     await page.click("#settings-btn");
     await page.waitForSelector("#settings-drawer:not([hidden])", { timeout: 20_000 });
