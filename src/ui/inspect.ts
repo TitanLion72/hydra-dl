@@ -255,13 +255,16 @@ export function initInspect(d: InspectDeps) {
       await api.add({
         url: probeState.url,
         filename: probeFilename.value.trim() || undefined,
-        // HLS/DASH kendi motorumuzla indirilir: en iyi varyantı motor seçer,
-        // bu yüzden `media`/`format` gönderilmez (yt-dlp yoluna sapmasın).
+        // HLS/DASH kendi motorumuzla indirilir (yt-dlp yoluna sapmasın):
+        // HLS'te seçili format bir varyant adresidir ve motor doğrudan onu
+        // indirir; seçim yoksa gönderilmez, motor en yüksek varyantı seçer.
+        // DASH'te temsil seçimi henüz yok, `format` aynen gönderilmez.
+        // Eski yapay kimlikler ("hls"/"direct") de gönderilmez.
         media: probeState.kind === "media" ? true : undefined,
         format:
-          probeState.kind === "hls" || probeState.kind === "dash"
+          probeState.kind === "dash"
             ? undefined
-            : format && format !== "direct"
+            : format && format !== "direct" && format !== "hls"
               ? format
               : undefined,
         files,

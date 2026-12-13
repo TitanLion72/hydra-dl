@@ -272,6 +272,38 @@ const TORRENT_PROBE_RESULT = {
   warnings: [],
 };
 
+// HLS master probe'u: formats varyant adresleridir, en yüksek bant önce gelir.
+const HLS_PROBE_RESULT = {
+  ok: true,
+  url: "https://cdn.example.com/master.m3u8",
+  finalUrl: "https://cdn.example.com/master.m3u8",
+  kind: "hls",
+  title: null,
+  filename: "master.ts",
+  size: null,
+  mime: null,
+  resumable: true,
+  needsYtdlp: false,
+  formats: [
+    {
+      id: "https://cdn.example.com/1080/index.m3u8",
+      label: "1080p · 5,0 Mbps",
+      ext: "m3u8",
+      height: 1080,
+      note: "HLS varyantı",
+    },
+    {
+      id: "https://cdn.example.com/720/index.m3u8",
+      label: "720p · 1,2 Mbps",
+      ext: "m3u8",
+      height: 720,
+      note: "HLS varyantı",
+    },
+  ],
+  candidates: [],
+  warnings: [],
+};
+
 const TORRENT_LISTING = {
   name: "arsiv-2026",
   infoHash: "0123456789abcdef0123456789abcdef01234567",
@@ -345,6 +377,9 @@ export const api = {
     await wait();
     if (/^magnet:|\.torrent($|\?)/i.test(url)) {
       return { ...TORRENT_PROBE_RESULT, url, finalUrl: url };
+    }
+    if (/\.m3u8($|\?)/i.test(url)) {
+      return { ...HLS_PROBE_RESULT, url, finalUrl: url };
     }
     return { ...PROBE_RESULT, url, finalUrl: PROBE_RESULT.finalUrl };
   },

@@ -748,9 +748,12 @@ async fn run_hls(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
             return;
         }
     };
+    // Kayıt anında saklanan `format` (varyant adresi) resume'da da aynı
+    // varyantı sürdürür; geçersizse motor master'dan otomatik seçer.
+    let start_url = crate::engine::hls::chosen_start_url(&local.url, local.format.as_deref());
     let result = crate::engine::hls::download_playlist(
         &client,
-        &local.url,
+        &start_url,
         http::RequestHeaders::with_extra(
             local.referer.as_deref(),
             local.cookie.as_deref(),
@@ -1158,8 +1161,16 @@ pub async fn add(
     // Probe da indirme başına proxy override'ını kullanır (worker ile aynı
     // seçim); override yoksa paylaşılan küresel istemci.
     let probe_client = client_for_download(state, options.proxy_url.as_deref())?;
-    let use_hls =
-        options.media != Some(true) && options.format.is_none() && crate::extract::is_hls(url);
+    // Format bir varyant adresi ise HLS motoru yine bizimkidir: motor
+    // başlangıç adresini `chosen_start_url` ile seçer. yt-dlp kimliği
+    // taşıyan format ise eski davranışla medya yoluna gider.
+    let use_hls = options.media != Some(true)
+        && crate::extract::is_hls(url)
+        && (options.format.is_none()
+            || options
+                .format
+                .as_deref()
+                .is_some_and(crate::engine::hls::is_variant_url));
     let use_dash = !use_hls
         && options.media != Some(true)
         && options.format.is_none()
@@ -1172,7 +1183,9 @@ pub async fn add(
     let use_media = wants_media && ytdlp_path.is_some();
 
     let (filename, total_bytes, resumable, mime, kind) = if use_hls {
-        let probe = crate::engine::hls::probe_playlist(&probe_client, url, headers).await?;
+        // Seçili varyant varsa probe da ondan başlar (uzantı ona göre).
+        let start_url = crate::engine::hls::chosen_start_url(url, options.format.as_deref());
+        let probe = crate::engine::hls::probe_playlist(&probe_client, &start_url, headers).await?;
         // Canlı akış desteklenir: indirme, ENDLIST görülene (ya da kullanıcı
         // iptal edene) kadar playlist'i yoklayıp yeni segmentleri ekler.
         let base = options

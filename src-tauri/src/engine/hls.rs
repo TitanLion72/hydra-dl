@@ -137,36 +137,147 @@ pub enum ParsedPlaylist {
     Media(HlsPlaylist),
 }
 
+/// Master playlist'teki tek varyant (`#EXT-X-STREAM-INF` + adres satırı).
+/// Adres tabana göre çözülmüş mutlak `http(s)` adresidir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HlsVariant {
+    pub url: String,
+    /// `BANDWIDTH` (bit/sn); yoksa/bozuksa 0.
+    pub bandwidth: u64,
+    /// `RESOLUTION=genislikxyukseklik` varsa yükseklik.
+    pub height: Option<u32>,
+    /// `CODECS="..."` (tırnak içi, virgül içerebilir).
+    pub codecs: Option<String>,
+    /// `NAME="..."` varsa varyant adı.
+    pub name: Option<String>,
+}
+
+/// `#EXT-X-STREAM-INF:...` nitelik listesini çözer: `(AD, değer)` çiftleri,
+/// değerler tırnaklardan arındırılır. Virgül tırnak içindeyse bölünmez
+/// (`CODECS="avc1…,mp4a…"` gibi).
+fn stream_inf_attrs(rest: &str) -> Vec<(String, String)> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    for ch in rest.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                current.push(ch);
+            }
+            ',' if !in_quotes => parts.push(std::mem::take(&mut current)),
+            _ => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts
+        .iter()
+        .filter_map(|part| part.split_once('='))
+        .map(|(name, value)| {
+            (
+                name.trim().to_ascii_uppercase(),
+                value.trim().trim_matches('"').to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Master playlist metninden varyant listesini çıkarır (playlist sırasıyla).
+/// Medya playlist'inde (varyant yoksa) boş liste döner; çözülemeyen adresler
+/// atlanır. Saf fonksiyondur, ağ yok.
+pub fn parse_master_variants(text: &str, base: &str) -> Vec<HlsVariant> {
+    /// Bekleyen `#EXT-X-STREAM-INF` öznitelikleri: (bant, yükseklik, codecs, name).
+    type PendingAttrs = (u64, Option<u32>, Option<String>, Option<String>);
+    let mut out = Vec::new();
+    let mut pending: Option<PendingAttrs> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("#EXT-X-STREAM-INF:") {
+            let attrs = stream_inf_attrs(rest);
+            let get = |key: &str| {
+                attrs
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .map(|(_, value)| value.clone())
+            };
+            let bandwidth = get("BANDWIDTH")
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0);
+            let height = get("RESOLUTION").and_then(|value| {
+                value
+                    .rsplit_once(['x', 'X'])
+                    .and_then(|(_, h)| h.trim().parse::<u32>().ok())
+            });
+            pending = Some((bandwidth, height, get("CODECS"), get("NAME")));
+            continue;
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((bandwidth, height, codecs, name)) = pending.take() {
+            if let Some(url) = resolve(base, line) {
+                out.push(HlsVariant {
+                    url,
+                    bandwidth,
+                    height,
+                    codecs,
+                    name,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// En yüksek bant genişlikli varyant; eşitlikte ilki kazanır (eski
+/// `parse_playlist` davranışıyla aynı: yalnız `>` ile değişir; `max_by_key`
+/// eşitlikte sonuncuyu verdiği için burada bilinçli kullanılmaz).
+pub fn best_variant(variants: &[HlsVariant]) -> Option<&HlsVariant> {
+    variants
+        .iter()
+        .fold(None::<&HlsVariant>, |best, variant| match best {
+            None => Some(variant),
+            Some(current) if variant.bandwidth > current.bandwidth => Some(variant),
+            Some(current) => Some(current),
+        })
+}
+
+/// `format` bir varyant adresi mi? Yalnız mutlak `http(s)` adresi kabul
+/// edilir; yt-dlp kimlikleri (`137`), eski yapay kimlikler (`hls`) ve göreli
+/// adresler varyant sayılmaz.
+pub fn is_variant_url(format: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(format.trim()) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some()
+}
+
+/// İndirmenin başlayacağı adres: `format` geçerli bir varyant adresi ise o
+/// adres (master seçimi atlanır), değilse verilen playlist adresi.
+///
+/// Geçersiz format HLS yolunda **yoksayılır** ve otomatik seçim yapılır:
+/// eski istemciler `format` göndermez, yt-dlp kimliği taşıyan kayıtlar da
+/// HLS adresiyle birleşebilir; ikisinde de hata vermek yerine en yüksek
+/// bant genişlikli varyanta düşmek geriye uyumluluğu korur.
+pub fn chosen_start_url(playlist_url: &str, format: Option<&str>) -> String {
+    match format {
+        Some(value) if is_variant_url(value) => value.trim().to_string(),
+        _ => playlist_url.to_string(),
+    }
+}
+
 /// Medya playlist'ini çözer. Master playlist verilirse en yüksek varyantın
 /// adresini döndürür (indirmeyi çağıran taraf yapar).
 pub fn parse_playlist(text: &str, base: &str) -> Result<ParsedPlaylist, String> {
     if text.contains("#EXT-X-STREAM-INF") {
         // Master: en yüksek bant genişliği (BANDWIDTH) olan varyantı seç.
-        let mut best: Option<(u64, String)> = None;
-        let mut pending: Option<u64> = None;
-        for line in text.lines() {
-            let line = line.trim();
-            if let Some(rest) = line.strip_prefix("#EXT-X-STREAM-INF:") {
-                let bandwidth = rest
-                    .split(',')
-                    .find_map(|part| part.trim().strip_prefix("BANDWIDTH="))
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .unwrap_or(0);
-                pending = Some(bandwidth);
-                continue;
-            }
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some(bandwidth) = pending.take() {
-                if let Some(url) = resolve(base, line) {
-                    if best.as_ref().map(|(bw, _)| bandwidth > *bw).unwrap_or(true) {
-                        best = Some((bandwidth, url));
-                    }
-                }
-            }
-        }
-        let (_, url) = best.ok_or_else(|| "master playlist'te varyant bulunamadı".to_string())?;
+        let variants = parse_master_variants(text, base);
+        let url = best_variant(&variants)
+            .ok_or_else(|| "master playlist'te varyant bulunamadı".to_string())?
+            .url
+            .clone();
         return Ok(ParsedPlaylist::Master(url));
     }
 
@@ -855,6 +966,85 @@ high/index.m3u8\n";
                 assert_eq!(url, "https://cdn.example.com/high/index.m3u8")
             }
             other => panic!("master bekleniyordu: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn master_varyant_listesi_cozulur() {
+        let text = "#EXTM3U\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,NAME=\"360p\"\n\
+            low/index.m3u8\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\",NAME=\"1080p\"\n\
+            high/index.m3u8\n\
+            #EXT-X-STREAM-INF:RESOLUTION=1280x720\n\
+            https://cdn.example.com/720/index.m3u8\n";
+        let variants = parse_master_variants(text, "https://cdn.example.com/master.m3u8");
+        assert_eq!(variants.len(), 3, "playlist sırası korunur: {variants:?}");
+        assert_eq!(variants[0].url, "https://cdn.example.com/low/index.m3u8");
+        assert_eq!(variants[0].bandwidth, 800_000);
+        assert_eq!(variants[0].height, Some(360));
+        assert_eq!(variants[0].name.as_deref(), Some("360p"));
+        // Tırnak içindeki virgül CODECS değerini bölmez.
+        assert_eq!(variants[1].codecs.as_deref(), Some("avc1.640028,mp4a.40.2"));
+        assert_eq!(variants[1].height, Some(1080));
+        assert_eq!(variants[1].name.as_deref(), Some("1080p"));
+        // BANDWIDTH yoksa 0; mutlak adres aynen kalır.
+        assert_eq!(variants[2].bandwidth, 0);
+        assert_eq!(variants[2].url, "https://cdn.example.com/720/index.m3u8");
+        // Medya playlist'inde varyant listesi boştur.
+        assert!(
+            parse_master_variants("#EXTM3U\n#EXTINF:6,\na.ts\n", "https://x/y.m3u8").is_empty()
+        );
+    }
+
+    #[test]
+    fn en_yuksek_bant_ve_esitlikte_ilk_secilir() {
+        let variants = parse_master_variants(MASTER, "https://cdn.example.com/master.m3u8");
+        assert_eq!(
+            best_variant(&variants).map(|v| v.url.as_str()),
+            Some("https://cdn.example.com/high/index.m3u8")
+        );
+        // Eşit bant: ilk varyant kazanır (eski davranış).
+        let tie = "#EXTM3U\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=1000\n\
+            a/index.m3u8\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=1000\n\
+            b/index.m3u8\n";
+        let variants = parse_master_variants(tie, "https://x/master.m3u8");
+        assert_eq!(
+            best_variant(&variants).map(|v| v.url.as_str()),
+            Some("https://x/a/index.m3u8")
+        );
+        assert_eq!(best_variant(&[]), None);
+    }
+
+    #[test]
+    fn secili_varyant_adresi_baslangic_olur() {
+        let master = "https://cdn.example.com/master.m3u8";
+        // Geçerli varyant adresi: master seçimi atlanır, adres aynen başlar.
+        assert_eq!(
+            chosen_start_url(master, Some("https://cdn.example.com/low/index.m3u8")),
+            "https://cdn.example.com/low/index.m3u8"
+        );
+        assert!(is_variant_url("https://cdn.example.com/low/index.m3u8"));
+        assert!(is_variant_url(
+            "http://cdn.example.com/low/index.m3u8?token=1"
+        ));
+        // Geçersiz değerler yoksayılır → otomatik (en yüksek bant) seçim.
+        for format in [
+            None,
+            Some(""),
+            Some("137"),
+            Some("hls"),
+            Some("low/index.m3u8"),
+            Some("ftp://x/y.m3u8"),
+            Some("//cdn.example.com/y.m3u8"),
+        ] {
+            assert_eq!(
+                chosen_start_url(master, format),
+                master,
+                "gecersiz format otomatige dusmeli: {format:?}"
+            );
         }
     }
 

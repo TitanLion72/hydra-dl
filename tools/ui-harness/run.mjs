@@ -22,6 +22,8 @@ const BASE = "http://localhost:1420";
 const PROBE_URL = "https://example.com/video.mp4";
 const TORRENT_URL =
   "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=arsiv-2026";
+const HLS_URL = "https://cdn.example.com/master.m3u8";
+const HLS_VARIANT_720 = "https://cdn.example.com/720/index.m3u8";
 const READY_TIMEOUT = 60_000;
 
 let failures = 0;
@@ -445,6 +447,38 @@ export async function check() {
     await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
     ok("indirme sonrasi inceleme paneli kapandi");
 
+    // --- 4-hls. HLS varyant secimi ------------------------------------------
+    // Mock probe master playlist icin varyant formats'i dondurur; ilk satir
+    // (en yuksek bant) secili gelir. Ikinci varyant secilip Incele ile
+    // indirilirse `api.add` govdesinde `format` secilen varyant adresi
+    // olmali ve `media` gitmemeli (HLS motoru bizimki).
+    await page.fill("#url-input", HLS_URL);
+    await page.click("#probe-btn");
+    await page.waitForSelector("#probe-sheet:not([hidden])", { timeout: 20_000 });
+    await page.waitForSelector("#probe-formats .format-row", { timeout: 20_000 });
+    check((await page.locator("#probe-formats .format-row").count()) === 2, "HLS varyant satiri sayisi 2");
+    check(
+      await page.locator("#probe-formats .format-row").first().locator("input[type=radio]").isChecked(),
+      "HLS'te ilk varyant (en yuksek bant) secili",
+    );
+    await page.locator("#probe-formats .format-row").nth(1).locator("input[type=radio]").check();
+    const beforeHlsAdd = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.click("#probe-download");
+    await page.waitForFunction(
+      (before) => window.__hydraCalls.add.length > before,
+      beforeHlsAdd,
+      { timeout: 10_000 },
+    );
+    const hlsAdd = await page.evaluate(() => window.__hydraCalls.add.at(-1));
+    check(hlsAdd.url === HLS_URL, `HLS api.add dogru url ile cagrildi (${hlsAdd.url})`);
+    check(
+      hlsAdd.format === HLS_VARIANT_720,
+      `HLS secilen varyant adresi format olarak gitti (${hlsAdd.format})`,
+    );
+    check(hlsAdd.media === undefined, "HLS api.add media bayragisiz cagrildi");
+    await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
+    ok("HLS varyant secimiyle indirme gonderildi");
+
     // --- 4b. Torrent: dosya listesi ve secim -------------------------------
     await page.fill("#url-input", TORRENT_URL);
     await page.click("#probe-btn");
@@ -464,9 +498,14 @@ export async function check() {
     check((await page.locator("#probe-files .file-row.on").count()) === 2, "secilmeyen satir isaretsiz");
     await shot("02b-probe-torrent-files.png");
 
+    const beforeTorrentAdd = await page.evaluate(() => window.__hydraCalls.add.length);
     await page.click("#probe-download");
-    await page.waitForFunction(() => window.__hydraCalls.add.length > 1, null, { timeout: 10_000 });
-    const torrentAdd = await page.evaluate(() => window.__hydraCalls.add[1]);
+    await page.waitForFunction(
+      (before) => window.__hydraCalls.add.length > before,
+      beforeTorrentAdd,
+      { timeout: 10_000 },
+    );
+    const torrentAdd = await page.evaluate(() => window.__hydraCalls.add.at(-1));
     check(
       JSON.stringify(torrentAdd.files) === JSON.stringify([0, 2]),
       `api.add secilen dosyalari gonderdi (${JSON.stringify(torrentAdd.files)})`,

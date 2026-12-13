@@ -397,90 +397,57 @@ fn loose_media_regex() -> &'static Regex {
     })
 }
 
-/// HLS master playlist'indeki varyantlari cozer.
+/// HLS master playlist'indeki varyantlari `Format` listesine cevirir.
+///
+/// Ayrıştırma `engine::hls::parse_master_variants` ile ortaktır; burada
+/// yalnız sıralama ve etiket üretilir: en yüksek bant genişliğinden düşüğe
+/// (arayüz ilkini seçili gösterir, yani varsayılan en yüksek kalitedir).
+/// `id` varyantın mutlak adresidir — motor bunu `format` olarak alırsa
+/// master seçimini atlayıp doğrudan o varyantı indirir. Medya playlist'i
+/// (master değil) boş liste döner: seçilecek kalite yoktur.
 pub fn parse_hls_variants(playlist: &str, base: &str) -> Vec<Format> {
-    let mut out = Vec::new();
-    let mut pending: Option<(Option<u32>, Option<u64>, Option<String>)> = None;
-    for line in playlist.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("#EXT-X-STREAM-INF:") {
-            let height = res_regex()
-                .captures(rest)
-                .and_then(|c| c.get(1))
-                .and_then(|m| m.as_str().parse::<u32>().ok());
-            let bandwidth = bandwidth_regex()
-                .captures(rest)
-                .and_then(|c| c.get(1))
-                .and_then(|m| m.as_str().parse::<u64>().ok());
-            let codecs = codecs_regex()
-                .captures(rest)
-                .and_then(|c| c.get(1))
-                .map(|m| m.as_str().to_string());
-            pending = Some((height, bandwidth, codecs));
-            continue;
-        }
-        if line.starts_with('#') || line.is_empty() {
-            continue;
-        }
-        if let Some((height, bandwidth, codecs)) = pending.take() {
-            let Some(url) = resolve_url(base, line) else {
-                continue;
+    let mut variants = crate::engine::hls::parse_master_variants(playlist, base);
+    // Kararlı sıralama: eşit bantta playlist sırası korunur.
+    variants.sort_by_key(|a| std::cmp::Reverse(a.bandwidth));
+    variants
+        .into_iter()
+        .map(|variant| {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(height) = variant.height {
+                parts.push(format!("{height}p"));
+            }
+            if variant.bandwidth > 0 {
+                parts.push(bitrate_label(variant.bandwidth));
+            }
+            if let Some(name) = &variant.name {
+                parts.push(name.clone());
+            }
+            let label = if parts.is_empty() {
+                "varyant".to_string()
+            } else {
+                parts.join(" · ")
             };
-            let label = match (height, bandwidth) {
-                (Some(h), Some(bw)) => format!("{h}p · {}", bitrate_label(bw)),
-                (Some(h), None) => format!("{h}p"),
-                (None, Some(bw)) => bitrate_label(bw),
-                (None, None) => "varyant".to_string(),
-            };
-            out.push(Format {
-                id: url,
+            Format {
+                id: variant.url,
                 label,
                 ext: Some("m3u8".into()),
-                height,
+                height: variant.height,
                 filesize: None,
-                vcodec: codecs,
+                vcodec: variant.codecs,
                 acodec: None,
                 note: Some("HLS varyantı".into()),
-            });
-        }
-    }
-    // Varyant yoksa (medya playlist) tek akis olarak sun.
-    if out.is_empty() && playlist.contains("#EXTINF") {
-        out.push(Format {
-            id: base.to_string(),
-            label: "HLS akışı".into(),
-            ext: Some("m3u8".into()),
-            height: None,
-            filesize: None,
-            vcodec: None,
-            acodec: None,
-            note: Some("tek akış".into()),
-        });
-    }
-    out
+            }
+        })
+        .collect()
 }
 
 fn bitrate_label(bps: u64) -> String {
     if bps >= 1_000_000 {
-        format!("{:.1} Mbps", bps as f64 / 1_000_000.0)
+        // Türkçe ondalık virgülü ("5,0 Mbps").
+        format!("{:.1} Mbps", bps as f64 / 1_000_000.0).replace('.', ",")
     } else {
         format!("{} kbps", bps / 1000)
     }
-}
-
-fn res_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)RESOLUTION=\d+x(\d+)").expect("gecerli regex"))
-}
-
-fn bandwidth_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)BANDWIDTH=(\d+)").expect("gecerli regex"))
-}
-
-fn codecs_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"(?i)CODECS="([^"]+)""#).expect("gecerli regex"))
 }
 
 fn ytdlp_formats_to_formats(list: &[YtdlpFormat]) -> Vec<Format> {
@@ -672,25 +639,22 @@ pub async fn probe_with(
             }
             result.filename =
                 Some(crate::util::filename_from_url(raw_url).unwrap_or_else(|| "stream".into()));
-            result.formats.push(Format {
-                id: if is_dash(raw_url) {
-                    "dash".into()
-                } else {
-                    "hls".into()
-                },
-                label: if is_dash(raw_url) {
-                    "DASH akışı (yt-dlp)".into()
-                } else {
-                    "HLS akışı".into()
-                },
-                ext: Some(if is_dash(raw_url) { "mpd" } else { "m3u8" }.into()),
-                height: None,
-                filesize: None,
-                vcodec: None,
-                acodec: None,
-                note: Some("manifest".into()),
-            });
-            result.needs_ytdlp = ytdlp_bin.is_some();
+            // HLS'te yapay "hls" formatı konmaz: liste yalnız gerçek
+            // varyantlardır (medya playlist'inde boş). DASH'te temsil
+            // seçimi henüz yok; tek yapay kayıt otomatik yolu temsil eder.
+            if is_dash(raw_url) {
+                result.formats.push(Format {
+                    id: "dash".into(),
+                    label: "DASH akışı (yt-dlp)".into(),
+                    ext: Some("mpd".into()),
+                    height: None,
+                    filesize: None,
+                    vcodec: None,
+                    acodec: None,
+                    note: Some("manifest".into()),
+                });
+            }
+            result.needs_ytdlp = is_dash(raw_url) && ytdlp_bin.is_some();
             return Ok(result);
         }
     }
@@ -1066,18 +1030,66 @@ mod tests {
         let formats = parse_hls_variants(playlist, "https://cdn.example.com/master.m3u8");
         assert_eq!(formats.len(), 3);
         assert_eq!(formats[0].height, Some(1080));
-        assert!(formats[0].label.contains("1080p"));
+        assert!(
+            formats[0].label.contains("1080p"),
+            "etiket: {}",
+            formats[0].label
+        );
+        assert!(
+            formats[0].label.contains("5,0 Mbps"),
+            "etiket: {}",
+            formats[0].label
+        );
         assert_eq!(formats[0].id, "https://cdn.example.com/1080/index.m3u8");
+        assert_eq!(formats[0].ext.as_deref(), Some("m3u8"));
+        assert_eq!(formats[0].vcodec.as_deref(), Some("avc1.640028,mp4a.40.2"));
         assert_eq!(formats[1].id, "https://cdn.example.com/720/index.m3u8");
         assert_eq!(formats[2].height, None);
     }
 
     #[test]
-    fn tek_akis_playlisti() {
+    fn hls_varyantlari_banta_gore_azalan_sirali() {
+        // Playlist sırası ne olursa olsun en yüksek bant önce gelir
+        // (arayüz ilkini seçili gösterir → varsayılan en yüksek kalite).
+        let playlist = "#EXTM3U\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=400000\n\
+            low/index.m3u8\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,NAME=\"Full HD\"\n\
+            high/index.m3u8\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1280x720\n\
+            mid/index.m3u8\n";
+        let formats = parse_hls_variants(playlist, "https://cdn.example.com/master.m3u8");
+        let ids: Vec<&str> = formats.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "https://cdn.example.com/high/index.m3u8",
+                "https://cdn.example.com/mid/index.m3u8",
+                "https://cdn.example.com/low/index.m3u8",
+            ]
+        );
+        // NAME etikete girer; RESOLUTION yoksa yalnız bant görünür.
+        assert!(
+            formats[0].label.contains("Full HD"),
+            "etiket: {}",
+            formats[0].label
+        );
+        assert!(
+            formats[2].label.contains("400 kbps"),
+            "etiket: {}",
+            formats[2].label
+        );
+    }
+
+    #[test]
+    fn medya_playlistinde_format_listesi_bos() {
+        // Master olmayan (medya) playlist'te seçilecek kalite yoktur.
         let playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg0.ts\n";
         let formats = parse_hls_variants(playlist, "https://x/y/index.m3u8");
-        assert_eq!(formats.len(), 1);
-        assert_eq!(formats[0].id, "https://x/y/index.m3u8");
+        assert!(
+            formats.is_empty(),
+            "medya playlist format uretmemeli: {formats:?}"
+        );
     }
 
     #[test]
