@@ -31,6 +31,9 @@ const STEPS = [
   { label: "test-virtual", cmd: "node", args: ["tools/test-virtual.mjs"], quick: true },
   { label: "test-schedule", cmd: "node", args: ["tools/test-schedule.mjs"], quick: true },
   { label: "test-updater", cmd: "node", args: ["tools/test-updater.mjs"], quick: true },
+  // test-extension, build/extensions/* paketlerinin varlığını da denetler;
+  // taze checkout'ta (CI) önce üretmek gerekir (yerelde artık dosya vardı).
+  { label: "npm run build:ext (eklenti paketleri)", cmd: NPM, args: ["run", "build:ext"], quick: true },
   { label: "test-extension", cmd: "node", args: ["tools/test-extension.mjs"], quick: true },
   { label: "web-ui-check (tarayıcı)", cmd: "node", args: ["tools/web-ui-check.mjs"], quick: false },
   { label: "ui-harness (tarayıcı)", cmd: "node", args: ["tools/ui-harness/run.mjs"], quick: false },

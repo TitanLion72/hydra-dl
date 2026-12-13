@@ -289,7 +289,7 @@ async function main() {
         "Once surumu yerelde artirip commit+tag yap, sonra tag'i push et.",
     );
   }
-  if (!isGreater(next, currentParsed)) {
+  if (!ci && !isGreater(next, currentParsed)) {
     throw new Error(`yeni surum mevcut surumden buyuk olmali (${current} -> ${version})`);
   }
 
