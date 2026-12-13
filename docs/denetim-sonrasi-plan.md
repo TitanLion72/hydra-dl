@@ -45,19 +45,19 @@ Her düzeltme, regression testiyle aynı commit'te gelir.
 
 ## Faz 2 — Seçenek genişletme (önce docs/API.md)
 
-- [ ] İndirme başına seçenekler: `AddArgs` genişler (hız limiti, bağlantı
+- [x] İndirme başına seçenekler: `AddArgs` genişler (hız limiti, bağlantı
       sayısı, duraklat-başlat, zamanlama, proxy/başlık/çerez vb. — küresel
       varsayılanlar üzerine basılır). Sözleşme değişikliği önce `docs/API.md`.
-- [ ] Masaüstü `.torrent` dosya seçici; HLS/DASH kalite seçimi; diğer
-      kaynaklardan seçim.
-- [ ] Detay paneli canlı güncelleme + eylemler (duraklat/devam, aç, klasörü
+- [x] Masaüstü `.torrent` dosya seçici; HLS kalite seçimi (DASH temsil seçimi
+      ayrı iş — bkz. `docs/API.md` notu); diğer kaynaklardan seçim.
+- [x] Detay paneli canlı güncelleme + eylemler (duraklat/devam, aç, klasörü
       göster); tür filtreleri.
-- [ ] Erişilebilirlik: ayarlar çekmecesi modal desenine, detay klavye/odak
+- [x] Erişilebilirlik: ayarlar çekmecesi modal desenine, detay klavye/odak
       dönüşü, tablist semantiği, popover Esc, URL label.
 
 ## Faz 3 — Kalite kapısı
 
-- [ ] `tools/gate.mjs`: tek komutla tüm kontroller + özet tablo, kırmızı = exit 1.
-- [ ] CI'da zorunlu kapı (push/PR); branch protection kararı kullanıcıda.
+- [x] `tools/gate.mjs`: tek komutla tüm kontroller + özet tablo, kırmızı = exit 1.
+- [x] CI'da zorunlu kapı (push/PR); branch protection kararı kullanıcıda.
 - [ ] (İsteğe bağlı, ayrı karar) CI release workflow'u: secret ile imzalı
       derleme; mevcut TTY parola tasarımı korunur.

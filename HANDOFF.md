@@ -2,7 +2,7 @@
 
 > Yeni oturum: **önce bu dosyayı oku**, sonra `git status`. Bitirdiğin dilimi en alta 10 satır yaz.
 
-**Son güncelleme:** 2026-12-09 · v0.9.0 + arayüz kimliği · AGPL-3.0-or-later
+**Son güncelleme:** 2026-12-13 · denetim sonrası düzeltmeler (Faz 0-3) · AGPL-3.0-or-later
 
 ---
 
@@ -144,5 +144,21 @@ kurulup** denenmeli — `tauri dev` yetmez (`docs/TRAPS.md`).
 ```powershell
 cd C:\Users\titan\Projeler\hydra-dl
 git status --short
-cargo test --manifest-path src-tauri\Cargo.toml
+node tools/gate.mjs --quick
 ```
+
+## Oturum 2026-12-13 (denetim sonrası düzeltmeler, `docs/denetim-sonrasi-plan.md`)
+
+1. Beş bağımsız denetim (UI/motor/güvenlik/eklenti/updater) + kullanıcı
+   şikâyetleri doğrulandı; plan Faz 0-3 olarak uygulandı (orkestrasyonla).
+2. **Faz 0:** cookie API'den gizli + capture settings yazmıyor; çift torrent
+   reddi; fetch timeout'ları; store yedeği. **Faz 1:** İncele yarışı kapalı;
+   eklenti hover butonu (kapalı varsayılan); updater manuel denetim + son
+   kontrol + artefakt assert'i. **Faz 2:** indirme-başı 6 seçenek uçtan uca,
+   `.torrent` seçici, canlı detay + tür filtresi, HLS kalite seçimi (DASH
+   temsil seçimi ayrı iş, `docs/API.md` notlu), güvenlik kalanları (Host
+   allowlist, CSP/nosniff, TLS sertifika düzeltmesi kalktı).
+3. **Faz 3:** `node tools/gate.mjs` tek komut kapı (14 adım, CI `--quick`);
+   `AGENTS.md` bitiş tanımı gate'e çevrildi. Tam koşum 14/14 PASS.
+4. Kalan kararlar kullanıcıda: branch protection (CI zorunlu kontrol),
+   CI release workflow (isteğe bağlı), DASH temsil seçimi, kod imzalama.
