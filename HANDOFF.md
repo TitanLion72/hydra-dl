@@ -14,7 +14,7 @@ telefon için web arayüzü, tarayıcı eklentisi (panel + avcı modu).
 
 **Repo public:** <https://github.com/TitanLion72/hydra-dl> (AGPL-3.0, ilk commit `9495fd4`).
 
-**Kurulu sürüm:** v0.8.1 (`%LOCALAPPDATA%\Hydra DL`); **v0.9.0 kodu hazır, henüz yayınlanmadı**.
+**Kurulu sürüm:** v0.8.1 (`%LOCALAPPDATA%\Hydra DL`); **v1.0.0 yayında** (2026-12-13, imzalı; güncelleme şeridi kurulu sürüme önerecek).
 
 ## Bu oturum (v0.9.0 — torrent düzeni + ekleme akışı)
 
