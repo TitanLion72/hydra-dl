@@ -1,7 +1,10 @@
 //! Yakalama sunucusu: tarayici eklentisi icin `127.0.0.1:<port>`.
 //!
-//! Ayni API'yi web arayuzuyle paylasir (`web::api_router`); fark yalnizca
-//! dinleme adresi ve token zorunlulugudur.
+//! Web arayuzuyle ayni API'yi paylasir; fark dinleme adresi, token
+//! zorunlulugu ve **ayar yazma yollarinin olmamasidir**
+//! (`web::capture_router`: token'siz loopback'te `PUT /settings` ve
+//! `POST /settings/import` yoktur, ayar degisikligi yalniz web
+//! sunucusundan yapilir).
 
 use crate::manager::AppState;
 use crate::web;
@@ -44,7 +47,7 @@ pub async fn start(state: Arc<AppState>, port: u16) -> Result<CaptureHandle, Str
         .map_err(|e| format!("Adres okunamadı: {e}"))?
         .port();
 
-    let router = web::with_origin_guard(web::api_router(state));
+    let router = web::with_origin_guard(web::capture_router(state));
     let (tx, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         let server = axum::serve(listener, router).with_graceful_shutdown(async {

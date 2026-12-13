@@ -206,8 +206,19 @@ pub struct Download {
     #[serde(default)]
     pub referer: Option<String>,
     /// Giriş isteyen siteler için oturum çerezi (`name=value; ...`).
-    /// Tarayıcı eklentisinden gelir; API yanıtlarında da döner (token korumalı).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Tarayıcı eklentisinden gelir.
+    ///
+    /// **Serileştirilmez** (güvenlik): `Download` hem `downloads.json` kaydı
+    /// hem API/olay çıkışı (`GET /downloads`, SSE `/events`,
+    /// `downloads:changed`) için aynı `Serialize`'i kullanır; çerez doluyken
+    /// çıktıya karışıyordu ve token'sız yakalama sunucusundan (`127.0.0.1:6712`)
+    /// bile okunabiliyordu. Karşılığında çerez kalıcı değildir: uygulama
+    /// yeniden açılınca kaybolur, yeniden başlayan indirme giriş isteyen
+    /// kaynakta çerezsiz kalır (403 olabilir; kullanıcı bağlantıyı eklentiyle
+    /// yeniden ekler). Aynı çalışma içinde duraklat/devam ve yeniden deneme
+    /// çerezi bellekten kullanmaya devam eder. Eski `downloads.json` yine
+    /// okunur (`default`); ilk kayıtta alan dosyadan da bilinçli düşer.
+    #[serde(default, skip_serializing)]
     pub cookie: Option<String>,
     #[serde(default)]
     pub mime: Option<String>,
@@ -571,5 +582,62 @@ mod tests {
         assert_eq!(d.eta_secs(), Some(6));
         d.speed_bps = 0;
         assert_eq!(d.eta_secs(), None);
+    }
+
+    fn ornek_indirme(cookie: Option<String>) -> Download {
+        Download {
+            id: "x".into(),
+            url: "https://ornek.test/dosya.bin".into(),
+            filename: "dosya.bin".into(),
+            dir: PathBuf::from("."),
+            kind: Kind::Http,
+            status: Status::Queued,
+            total_bytes: Some(1000),
+            downloaded_bytes: 0,
+            segments: vec![],
+            resumable: true,
+            speed_bps: 0,
+            progress: None,
+            error: None,
+            created_at: 0,
+            finished_at: None,
+            connections: 4,
+            referer: None,
+            cookie,
+            mime: None,
+            file_path: None,
+            format: None,
+            swarm: None,
+            source: None,
+            torrent_files: None,
+            retry: None,
+        }
+    }
+
+    /// Güvenlik (H1): oturum çerezi hiçbir JSON çıktısına karışmamalı —
+    /// `/downloads`, SSE `/events` ve `downloads:changed` aynı
+    /// serileştirmeyi kullanır ve yakalama sunucusu token'sızdır.
+    #[test]
+    fn cookie_json_ciktisinda_yok() {
+        let d = ornek_indirme(Some("oturum=gizli-deger; baska=1".into()));
+        let json = serde_json::to_string(&d).unwrap();
+        assert!(!json.contains("\"cookie\""), "cookie alani cikmali: {json}");
+        assert!(
+            !json.contains("gizli-deger"),
+            "cookie degeri cikmali: {json}"
+        );
+        // Çerezin kendisi bellekten okunmaya devam eder (motor başlıkları).
+        assert_eq!(d.cookie.as_deref(), Some("oturum=gizli-deger; baska=1"));
+
+        // Geriye uyumluluk: eski kayıttaki çerez yine yüklenir (dosya açılır),
+        // ama yeniden yazılırken çıktıya dönmez.
+        let eski = json.replacen('{', "{\"cookie\":\"oturum=eski-deger\",", 1);
+        let yuklenen: Download = serde_json::from_str(&eski).unwrap();
+        assert_eq!(yuklenen.cookie.as_deref(), Some("oturum=eski-deger"));
+        let yeniden = serde_json::to_string(&yuklenen).unwrap();
+        assert!(
+            !yeniden.contains("eski-deger"),
+            "eski cookie yeniden serilestirilirken cikmali: {yeniden}"
+        );
     }
 }

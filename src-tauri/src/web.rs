@@ -823,7 +823,28 @@ async fn static_file(State(state): State<Arc<AppState>>, Path(path): Path<String
 // ---------------------------------------------------------------------------
 
 pub fn api_router(state: Arc<AppState>) -> Router {
-    Router::new()
+    build_router(state, false)
+}
+
+/// Yakalama sunucusu (token'sız, `127.0.0.1`) için kısıtlı yönlendirici.
+///
+/// Tam API ile farkı: **ayar yazma yolları yoktur** — `PUT /settings` ve
+/// `POST /settings/import` kaydedilmez, bu yüzden yakalama üzerinden ayar
+/// yazmaya çalışan istek 405 alır. Eklentinin gerçekten kullandığı yollar
+/// (`/health`, `/probe`, `/add`, `/downloads...`, `/torrent/files`,
+/// `GET /settings`) aynen kalır. Ayar değiştirme yalnız web sunucusundan
+/// (token korumalı) yapılabilir.
+pub fn capture_router(state: Arc<AppState>) -> Router {
+    build_router(state, true)
+}
+
+fn build_router(state: Arc<AppState>, capture: bool) -> Router {
+    let settings_route = if capture {
+        get(get_settings)
+    } else {
+        get(get_settings).put(put_settings)
+    };
+    let mut router = Router::new()
         .route("/", get(index))
         .route("/health", get(health))
         .route("/downloads", get(list_downloads))
@@ -834,9 +855,8 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/downloads/{id}/resume", post(resume))
         .route("/downloads/{id}/cancel", post(cancel))
         .route("/downloads/{id}", delete(remove))
-        .route("/settings", get(get_settings).put(put_settings))
+        .route("/settings", settings_route)
         .route("/settings/export", get(export_settings))
-        .route("/settings/import", post(import_settings))
         .route("/torrents", post(add_torrent).get(list_torrents))
         .route("/torrent/files", post(torrent_files))
         .route("/torrent/upload", post(torrent_upload))
@@ -845,8 +865,11 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/ytdlp/latest", get(ytdlp_latest))
         .route("/ytdlp/install", post(install_ytdlp))
         .route("/assets/{*path}", get(static_file))
-        .route("/{*path}", get(static_file))
-        .with_state(state)
+        .route("/{*path}", get(static_file));
+    if !capture {
+        router = router.route("/settings/import", post(import_settings));
+    }
+    router.with_state(state)
 }
 // ---------------------------------------------------------------------------
 // Sunucu yasam dongusu
@@ -1565,6 +1588,52 @@ mod tests {
         assert!(
             src.contains("with_origin_guard"),
             "capture.rs Origin korumasini uygulamali"
+        );
+    }
+
+    /// Güvenlik (H3): yakalama sunucusu token'sız çalışır; ayar **yazamamalı**.
+    /// `AppState` birim testte kurulamadığı için (Tauri `AppHandle` ister)
+    /// rota envanteri kaynak üzerinden denetlenir: capture tam yönlendiriciyi
+    /// kullanmaz, `PUT /settings` ve `POST /settings/import` yalnız
+    /// `!capture` dalında kayıtlıdır. Kayıtlı olmayan yola istek axum'da
+    /// 405 döner. Web sunucusu tam yönlendiriciyi kullanmaya devam eder.
+    #[test]
+    fn yakalama_yonlendiricisi_ayar_yazma_yollarini_icermez() {
+        let capture_src = include_str!("capture.rs");
+        assert!(
+            capture_src.contains("web::capture_router"),
+            "capture.rs kisitli yakalama yonlendiricisini kullanmali"
+        );
+        assert!(
+            !capture_src.contains("web::api_router"),
+            "capture tam API yonlendiricisini kullanmamali"
+        );
+
+        let src = include_str!("web.rs");
+        assert!(
+            src.contains("pub fn capture_router"),
+            "web.rs capture_router sunmali"
+        );
+        assert!(
+            src.contains("build_router(state, true)"),
+            "capture_router kisitli (capture=true) kurulumu cagirmali"
+        );
+        assert!(
+            src.contains("build_router(state, false)"),
+            "api_router tam kurulumu korumali (web sunucusu ayar yazabilmeli)"
+        );
+        // PUT yalniz tam yonlendirici dalinda; yakalama dalinda yalniz GET.
+        assert!(
+            src.contains("get(get_settings).put(put_settings)"),
+            "PUT /settings tam yonlendiricide kalmali"
+        );
+        assert!(
+            src.contains("if !capture {"),
+            "ayar yazma yollari capture disinda kosullanmali"
+        );
+        assert!(
+            src.contains(".route(\"/settings/import\", post(import_settings))"),
+            "POST /settings/import tam yonlendiricide kalmali"
         );
     }
 
