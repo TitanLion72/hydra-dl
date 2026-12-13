@@ -644,18 +644,50 @@ fn network_args_with_proxy(speed_limit_bps: u64, proxy: &str) -> Vec<String> {
     args
 }
 
-/// Sayfa adresi ve çerez başlıkları (yt-dlp).
+/// Sayfa adresi, çerez ve indirme başına ek başlıklar (yt-dlp).
 ///
 /// Çerez değeri ayraçla (`--add-header`) verilir; CR/LF içeren değer
 /// **reddedilir** (başlık enjeksiyonu). `--add-header` yt-dlp'de bir sonraki
 /// argümanı değer sayar, bu yüzden değer ayrı bir argüman olarak eklenir.
-fn auth_header_args(referer: Option<&str>, cookie: Option<&str>) -> Vec<String> {
+///
+/// Öncelik motorlarla aynıdır: ayrı `cookie`/`referer` alanları `extra`'daki
+/// aynı adı ezer (çarpışan extra girdisi hiç eklenmez); `Range`/`Host`
+/// girdileri de korunur. Geçersiz ad/değer savunma derinliği için atlanır.
+fn auth_header_args(
+    referer: Option<&str>,
+    cookie: Option<&str>,
+    extra: Option<&std::collections::BTreeMap<String, String>>,
+) -> Vec<String> {
+    use crate::engine::http::{is_protected_header, safe_header_name, RequestHeaders};
     let mut args = Vec::new();
-    if let Some(value) = crate::engine::http::RequestHeaders::safe_value(referer.unwrap_or("")) {
+    let referer_safe = RequestHeaders::safe_value(referer.unwrap_or(""));
+    let cookie_safe = RequestHeaders::safe_value(cookie.unwrap_or(""));
+    if let Some(map) = extra {
+        for (name, value) in map {
+            if is_protected_header(name) {
+                continue;
+            }
+            let Some(name) = safe_header_name(name) else {
+                continue;
+            };
+            if name.eq_ignore_ascii_case("cookie") && cookie_safe.is_some() {
+                continue;
+            }
+            if name.eq_ignore_ascii_case("referer") && referer_safe.is_some() {
+                continue;
+            }
+            let Some(value) = RequestHeaders::safe_value(value) else {
+                continue;
+            };
+            args.push("--add-header".into());
+            args.push(format!("{name}: {value}"));
+        }
+    }
+    if let Some(value) = referer_safe {
         args.push("--referer".into());
         args.push(value.to_string());
     }
-    if let Some(value) = crate::engine::http::RequestHeaders::safe_value(cookie.unwrap_or("")) {
+    if let Some(value) = cookie_safe {
         args.push("--add-header".into());
         args.push(format!("Cookie: {value}"));
     }
@@ -769,14 +801,18 @@ pub async fn run(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
     let title_file = parts.join("title.txt");
     let _ = tokio::fs::remove_file(&title_file).await;
 
+    // İndirme başına proxy override: kayıt doluysa küresel ayar bastırılır
+    // (`Some("")` → `--proxy`'siz, `Some(v)` → o proxy). Kayıt yoksa küresel.
+    let effective_proxy = item.proxy_url.as_deref().unwrap_or(&settings.proxy_url);
     let mut cmd = tokio::process::Command::new(binary);
     cmd.args(network_args_with_proxy(
         settings.speed_limit_bytes(),
-        &settings.proxy_url,
+        effective_proxy,
     ))
     .args(auth_header_args(
         item.referer.as_deref(),
         item.cookie.as_deref(),
+        item.extra_headers.as_ref(),
     ))
     .args(build_args(
         &item.url,
@@ -1081,7 +1117,7 @@ mod tests {
 
     #[test]
     fn cerez_ve_referer_yt_dlp_argumanlarina_eklenir() {
-        let args = auth_header_args(Some("https://site/izle"), Some("sid=abc; x=1"));
+        let args = auth_header_args(Some("https://site/izle"), Some("sid=abc; x=1"), None);
         let referer = args
             .iter()
             .position(|a| a == "--referer")
@@ -1094,18 +1130,69 @@ mod tests {
         assert_eq!(args[header + 1], "Cookie: sid=abc; x=1");
 
         // Bos degerler arguman uretmez.
-        assert!(auth_header_args(None, None).is_empty());
-        assert!(auth_header_args(Some("  "), Some("")).is_empty());
+        assert!(auth_header_args(None, None, None).is_empty());
+        assert!(auth_header_args(Some("  "), Some(""), None).is_empty());
 
         // Baslik enjeksiyonu: CRLF iceren cerez eklenmez.
-        let injected = auth_header_args(None, Some("sid=1\r\nX-Kotu: 1"));
+        let injected = auth_header_args(None, Some("sid=1\r\nX-Kotu: 1"), None);
         assert!(
             !injected.iter().any(|a| a == "--add-header"),
             "CRLF reddedilmeli"
         );
         // Referer'da da ayni kural.
-        let injected_ref = auth_header_args(Some("https://x/\nX: 1"), None);
+        let injected_ref = auth_header_args(Some("https://x/\nX: 1"), None, None);
         assert!(!injected_ref.iter().any(|a| a == "--referer"));
+    }
+
+    #[test]
+    fn ek_basliklar_yt_dlp_argumanlarina_eklenir() {
+        use std::collections::BTreeMap;
+        // Extra başlıklar --add-header çifti olur.
+        let extra = BTreeMap::from([("X-Ozel".to_string(), "deger".to_string())]);
+        let args = auth_header_args(None, None, Some(&extra));
+        let header = args
+            .iter()
+            .position(|a| a == "--add-header")
+            .expect("--add-header yok");
+        assert_eq!(args[header + 1], "X-Ozel: deger");
+
+        // Ayrı cookie/referer alanları extra'daki aynı adı ezer: extra'daki
+        // Cookie/Referer hiç eklenmez, alanlarınki gider.
+        let clash = BTreeMap::from([
+            ("Cookie".to_string(), "extra=1".to_string()),
+            ("Referer".to_string(), "https://extra/".to_string()),
+            ("X-Ozel".to_string(), "kalir".to_string()),
+        ]);
+        let args = auth_header_args(Some("https://site/izle"), Some("sid=gercek"), Some(&clash));
+        assert!(!args.iter().any(|a| a == "Cookie: extra=1"), "{args:?}");
+        assert!(
+            !args.iter().any(|a| a.contains("https://extra/")),
+            "{args:?}"
+        );
+        assert!(args.iter().any(|a| a == "Cookie: sid=gercek"), "{args:?}");
+        let referer = args
+            .iter()
+            .position(|a| a == "--referer")
+            .expect("--referer yok");
+        assert_eq!(args[referer + 1], "https://site/izle");
+        assert!(args.iter().any(|a| a == "X-Ozel: kalir"), "{args:?}");
+
+        // Alan boşsa extra'daki Cookie düşmez (öncelik yalnız dolu alanı ezer).
+        let args = auth_header_args(None, None, Some(&clash));
+        assert!(args.iter().any(|a| a == "Cookie: extra=1"), "{args:?}");
+
+        // Korunan adlar (Range/Host) ve enjeksiyonlu değerler atlanır.
+        let bad = BTreeMap::from([
+            ("Range".to_string(), "bytes=0-1".to_string()),
+            ("host".to_string(), "baska-host".to_string()),
+            ("X-Kotu".to_string(), "1\r\nX: 2".to_string()),
+            ("Kotu Ad".to_string(), "1".to_string()),
+        ]);
+        let args = auth_header_args(None, None, Some(&bad));
+        assert!(
+            args.is_empty(),
+            "korunan/bozuk başlıklar atlanmalı: {args:?}"
+        );
     }
 
     #[test]

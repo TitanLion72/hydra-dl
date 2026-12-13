@@ -130,6 +130,8 @@ async fn download_track(
         .collect();
     let referer = headers.referer.map(|value| value.to_string());
     let cookie = headers.cookie.map(|value| value.to_string());
+    // Ek başlıklar da sahiplenilir taşınır (segment işlerine aynen gitmeli).
+    let extra: Option<Vec<(String, String)>> = headers.extra.map(|list| list.to_vec());
 
     let results = futures_util::stream::iter(jobs.into_iter().map(|(index, url, range)| {
         let client = client.clone();
@@ -140,12 +142,14 @@ async fn download_track(
         let written = written.clone();
         let referer = referer.clone();
         let cookie = cookie.clone();
+        let extra = extra.clone();
         let progress = &progress;
         async move {
             if cancel.is_cancelled() {
                 return Err(DashError::Cancelled);
             }
-            let headers = RequestHeaders::new(referer.as_deref(), cookie.as_deref());
+            let headers =
+                RequestHeaders::with_extra(referer.as_deref(), cookie.as_deref(), extra.as_deref());
             let bytes = fetch_range(&client, &url, headers, range, Some(MAX_SEGMENT_BYTES))
                 .await
                 .map_err(DashError::Message)?;

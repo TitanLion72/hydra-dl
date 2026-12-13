@@ -119,6 +119,20 @@ fn worker_limiter(state: &Arc<AppState>, item: &Download) -> Arc<RateLimiter> {
     }
 }
 
+/// İndirme başına proxy override istemcisi (Faz 2b): `None` → paylaşılan
+/// küresel istemci klonu; `Some("")` → proxiesiz; `Some(v)` → o proxy'li
+/// indirme-özel istemci. Kurulum maliyeti yalnız override durumunda ödenir;
+/// geçersiz adres `Err` döner (indirme sessizce proxiesiz sürmez).
+fn client_for_download(
+    state: &Arc<AppState>,
+    proxy_override: Option<&str>,
+) -> Result<reqwest::Client, String> {
+    match proxy_override {
+        None => Ok(state.http()),
+        Some(value) => http::build_client_with_proxy_override(value),
+    }
+}
+
 /// `BTreeMap` başlıklarını `RequestHeaders.extra` dilimine çevirir.
 /// Döndürülen `Vec`'in ömrü boyunca dilim geçerlidir (çağıran yaşatır).
 fn extra_headers_vec(headers: &Option<BTreeMap<String, String>>) -> Option<Vec<(String, String)>> {
@@ -558,6 +572,15 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
         .unwrap()
         .insert(id.clone(), progress.clone());
 
+    // İndirme başına proxy override istemcisi (yalnız override'da kurulur).
+    let client = match client_for_download(&state, local.proxy_url.as_deref()) {
+        Ok(client) => client,
+        Err(message) => {
+            fail_worker(&state, &id, &message);
+            return;
+        }
+    };
+
     let mut attempt = 0u32;
     loop {
         attempt += 1;
@@ -582,7 +605,7 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
         let extra_vec = extra_headers_vec(&local.extra_headers);
         let limiter = worker_limiter(&state, &local);
         let result = http::download_segments(http::DownloadRequest {
-            client: &state.http(),
+            client: &client,
             url: &local.url,
             headers: http::RequestHeaders::with_extra(
                 local.referer.as_deref(),
@@ -718,8 +741,15 @@ async fn run_hls(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
 
     let extra_vec = extra_headers_vec(&local.extra_headers);
     let limiter = worker_limiter(&state, &local);
+    let client = match client_for_download(&state, local.proxy_url.as_deref()) {
+        Ok(client) => client,
+        Err(message) => {
+            fail_worker(&state, &id, &message);
+            return;
+        }
+    };
     let result = crate::engine::hls::download_playlist(
-        &state.http(),
+        &client,
         &local.url,
         http::RequestHeaders::with_extra(
             local.referer.as_deref(),
@@ -761,7 +791,7 @@ async fn run_hls(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
                     state.notify("İndirme tamamlandı", &notify_body(&local.filename, None));
                 }
                 Err(err) => {
-                    fail_hls(&state, &id, &format!("dosya taşınamadı: {err}"));
+                    fail_worker(&state, &id, &format!("dosya taşınamadı: {err}"));
                 }
             }
         }
@@ -782,7 +812,7 @@ async fn run_hls(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
             if cancel.is_cancelled() {
                 return;
             }
-            fail_hls(&state, &id, &err.to_string());
+            fail_worker(&state, &id, &err.to_string());
         }
     }
 }
@@ -834,8 +864,15 @@ async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
 
     let extra_vec = extra_headers_vec(&local.extra_headers);
     let limiter = worker_limiter(&state, &local);
+    let client = match client_for_download(&state, local.proxy_url.as_deref()) {
+        Ok(client) => client,
+        Err(message) => {
+            fail_worker(&state, &id, &message);
+            return;
+        }
+    };
     let result = crate::engine::dash::download(
-        &state.http(),
+        &client,
         &local.url,
         http::RequestHeaders::with_extra(
             local.referer.as_deref(),
@@ -907,12 +944,12 @@ async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
             if cancel.is_cancelled() {
                 return;
             }
-            fail_hls(&state, &id, &err.to_string());
+            fail_worker(&state, &id, &err.to_string());
         }
     }
 }
 
-fn fail_hls(state: &Arc<AppState>, id: &str, message: &str) {
+fn fail_worker(state: &Arc<AppState>, id: &str, message: &str) {
     state.update_item(id, |item| {
         item.status = Status::Failed;
         item.speed_bps = 0;
@@ -1118,6 +1155,9 @@ pub async fn add(
         options.cookie.as_deref(),
         extra_vec.as_deref(),
     );
+    // Probe da indirme başına proxy override'ını kullanır (worker ile aynı
+    // seçim); override yoksa paylaşılan küresel istemci.
+    let probe_client = client_for_download(state, options.proxy_url.as_deref())?;
     let use_hls =
         options.media != Some(true) && options.format.is_none() && crate::extract::is_hls(url);
     let use_dash = !use_hls
@@ -1132,7 +1172,7 @@ pub async fn add(
     let use_media = wants_media && ytdlp_path.is_some();
 
     let (filename, total_bytes, resumable, mime, kind) = if use_hls {
-        let probe = crate::engine::hls::probe_playlist(&state.http(), url, headers).await?;
+        let probe = crate::engine::hls::probe_playlist(&probe_client, url, headers).await?;
         // Canlı akış desteklenir: indirme, ENDLIST görülene (ya da kullanıcı
         // iptal edene) kadar playlist'i yoklayıp yeni segmentleri ekler.
         let base = options
@@ -1157,7 +1197,7 @@ pub async fn add(
             Kind::Hls,
         )
     } else if use_dash {
-        let _probe = crate::engine::dash::probe(&state.http(), url, headers).await?;
+        let _probe = crate::engine::dash::probe(&probe_client, url, headers).await?;
         let base = options
             .filename
             .clone()
@@ -1185,7 +1225,7 @@ pub async fn add(
         (guessed, None, true, Some("media".to_string()), Kind::Media)
     } else {
         let probe = http::probe_with(
-            &state.http(),
+            &probe_client,
             url,
             http::RequestHeaders::with_extra(
                 options.referer.as_deref(),

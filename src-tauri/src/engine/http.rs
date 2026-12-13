@@ -159,6 +159,14 @@ pub fn build_client() -> Client {
     build_client_with_proxy("")
 }
 
+fn base_client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .user_agent(DEFAULT_UA)
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .pool_max_idle_per_host(20)
+        .redirect(reqwest::redirect::Policy::limited(10))
+}
+
 /// Proxy destekli HTTP istemcisi.
 ///
 /// `proxy` boşsa sistem varsayılanı (env değişkenleri) kullanılır. Kabul edilen
@@ -166,11 +174,7 @@ pub fn build_client() -> Client {
 /// `socks5h://host:port`. Geçersiz değer **sessizce yok sayılmaz**: istemci
 /// proxysiz kurulur ve `proxy_problem` ile neden bildirilir.
 pub fn build_client_with_proxy(proxy: &str) -> Client {
-    let mut builder = Client::builder()
-        .user_agent(DEFAULT_UA)
-        .connect_timeout(std::time::Duration::from_secs(20))
-        .pool_max_idle_per_host(20)
-        .redirect(reqwest::redirect::Policy::limited(10));
+    let mut builder = base_client_builder();
     if !proxy.trim().is_empty() {
         let url = proxy.trim();
         if let Ok(parsed) = reqwest::Proxy::all(url) {
@@ -180,6 +184,26 @@ pub fn build_client_with_proxy(proxy: &str) -> Client {
         }
     }
     builder.build().expect("reqwest client olusturulamadi")
+}
+
+/// İndirme başına proxy override istemcisi (Faz 2b).
+///
+/// Boş değer = bu indirmede proxy **yok** (env proxy'leri de kapatılır);
+/// dolu değer tek proxy olarak uygulanır. Geçersiz adres `Err` döner:
+/// override sessizce proxiesiz istemciye **düşürülmez**.
+pub(crate) fn build_client_with_proxy_override(proxy: &str) -> Result<Client, String> {
+    let mut builder = base_client_builder();
+    let trimmed = proxy.trim();
+    if trimmed.is_empty() {
+        builder = builder.no_proxy();
+    } else {
+        let parsed = reqwest::Proxy::all(trimmed)
+            .map_err(|e| format!("İndirme proxy adresi kurulamadı ({e}); adresi kontrol et"))?;
+        builder = builder.proxy(parsed);
+    }
+    builder
+        .build()
+        .map_err(|e| format!("HTTP istemcisi kurulamadı: {e}"))
 }
 
 /// Proxy adresi geçerli mi? (ayar kaydında kullanıcıya geri bildirim için)
@@ -261,13 +285,7 @@ async fn probe_once(
     headers: RequestHeaders<'_>,
     timeouts: Timeouts,
 ) -> Result<Probe, HttpError> {
-    let mut head_req = client.head(url).header(ACCEPT_ENCODING, "identity");
-    if let Some(referer) = RequestHeaders::safe_value(headers.referer.unwrap_or("")) {
-        head_req = head_req.header(REFERER, referer);
-    }
-    if let Some(cookie) = RequestHeaders::safe_value(headers.cookie.unwrap_or("")) {
-        head_req = head_req.header(COOKIE, cookie);
-    }
+    let head_req = headers.apply_to(client.head(url).header(ACCEPT_ENCODING, "identity"));
     let head = tokio::time::timeout(timeouts.request, head_req.send())
         .await
         .map_err(|_| timed_out(timeouts.request))
@@ -311,16 +329,10 @@ async fn probe_once(
     }
 
     // HEAD desteklenmiyor / reddedildi: 1 baytlik Range ile dene.
-    let mut range_req = client
-        .get(url)
-        .header(ACCEPT_ENCODING, "identity")
+    // Motor Range'i en son yazılır; `extra`'daki Range apply_to'da elenir.
+    let range_req = headers
+        .apply_to(client.get(url).header(ACCEPT_ENCODING, "identity"))
         .header(RANGE, "bytes=0-0");
-    if let Some(referer) = RequestHeaders::safe_value(headers.referer.unwrap_or("")) {
-        range_req = range_req.header(REFERER, referer);
-    }
-    if let Some(cookie) = RequestHeaders::safe_value(headers.cookie.unwrap_or("")) {
-        range_req = range_req.header(COOKIE, cookie);
-    }
     let resp = tokio::time::timeout(timeouts.request, range_req.send())
         .await
         .map_err(|_| timed_out(timeouts.request))?
@@ -369,7 +381,45 @@ async fn probe_once(
     })
 }
 
-/// İstek başlıkları: sayfa adresi (Referer) ve oturum çerezi (Cookie).
+/// Motorun kendi yazdığı başlıklar `extra` ile ezilemez (sözleşme):
+/// `Range`'i motor kurar, `Host`'u reqwest hedeften türetir.
+pub(crate) fn is_protected_header(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.eq_ignore_ascii_case("range") || trimmed.eq_ignore_ascii_case("host")
+}
+
+/// Başlık adı token (RFC 7230) biçimde mi? Boşluk/`:`/kontrol karakteri içeren
+/// ad istek hatasına yol açar; savunma derinliği için geçersiz ad atlanır.
+pub(crate) fn safe_header_name(name: &str) -> Option<&str> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return None;
+    }
+    let ok = trimmed.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!' | b'#'
+                    | b'$'
+                    | b'%'
+                    | b'&'
+                    | b'\''
+                    | b'*'
+                    | b'+'
+                    | b'-'
+                    | b'.'
+                    | b'^'
+                    | b'_'
+                    | b'`'
+                    | b'|'
+                    | b'~'
+            )
+    });
+    ok.then_some(trimmed)
+}
+
+/// İstek başlıkları: sayfa adresi (Referer), oturum çerezi (Cookie) ve
+/// indirme başına ek başlıklar (`extra`).
 ///
 /// Çerez kullanıcı tarayıcısından gelir; **başlık enjeksiyonuna** karşı
 /// temizlenir. `Cookie`/`Referer` değerlerinde CR/LF bulunursa o başlık
@@ -378,11 +428,8 @@ async fn probe_once(
 pub struct RequestHeaders<'a> {
     pub referer: Option<&'a str>,
     pub cookie: Option<&'a str>,
-    /// İndirme başına ek başlıklar (Faz 2 köprüsü). Motorların fiilen
-    /// uygulaması Faz 2b'dedir; bu dilimde yalnız worker bu alanı doldurur,
-    /// o yüzden alan henüz okunmuyor (köprü kaldırılınca allow kalkar).
-    /// `new()` geriye uyum için `None` bırakır (dokunulamayan çağıranlar).
-    #[allow(dead_code)]
+    /// İndirme başına ek başlıklar. `apply_to` ile uygulanır (Faz 2b);
+    /// `Range`/`Host` korunur, ayrı `cookie`/`referer` alanları ezer.
     pub extra: Option<&'a [(String, String)]>,
 }
 
@@ -406,6 +453,44 @@ impl<'a> RequestHeaders<'a> {
             cookie,
             extra,
         }
+    }
+
+    /// Başlıkları isteğe uygular. Sıra sözleşmedeki önceliği kurar:
+    /// önce `extra`, sonra ayrı `cookie`/`referer` — reqwest `header()`
+    /// aynı adı (durum duyarsız) **değiştirir**, yani ayrı alanlar ezer.
+    /// Çağıran motor kendi `Range`'ini bundan **sonra** yazmalıdır
+    /// (`extra`'daki `Range` zaten elenir). Değerler `safe_value`,
+    /// adlar `safe_header_name` ile doğrulanır; geçemeyen atlanır.
+    pub fn apply_to(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        // reqwest `header()` değiştirmez, ekler: öncelik, çarpışan extra
+        // girdilerini baştan eleyerek kurulur (ayrı alan doluysa yazılmaz).
+        let cookie_wins = Self::safe_value(self.cookie.unwrap_or("")).is_some();
+        let referer_wins = Self::safe_value(self.referer.unwrap_or("")).is_some();
+        if let Some(extra) = self.extra {
+            for (name, value) in extra {
+                if is_protected_header(name) {
+                    continue;
+                }
+                let lower = name.to_ascii_lowercase();
+                if (cookie_wins && lower == "cookie") || (referer_wins && lower == "referer") {
+                    continue;
+                }
+                let Some(name) = safe_header_name(name) else {
+                    continue;
+                };
+                let Some(value) = Self::safe_value(value) else {
+                    continue;
+                };
+                request = request.header(name, value);
+            }
+        }
+        if let Some(referer) = Self::safe_value(self.referer.unwrap_or("")) {
+            request = request.header(REFERER, referer);
+        }
+        if let Some(cookie) = Self::safe_value(self.cookie.unwrap_or("")) {
+            request = request.header(COOKIE, cookie);
+        }
+        request
     }
 
     /// Başlık değeri güvenli mi? (CR/LF/NUL yok, boş değil, >8 KB değil)
@@ -589,18 +674,13 @@ async fn attempt_once(
         return Err(HttpError::Cancelled);
     }
 
-    let mut request = client
-        .get(url)
-        .header(ACCEPT_ENCODING, "identity")
-        .header(ACCEPT_RANGES, "bytes");
-    if let Some(referer) = RequestHeaders::safe_value(headers.referer.unwrap_or("")) {
-        request = request.header(REFERER, referer);
-    }
-    // Cerez: giris isteyen sitelerde indirme icin gerekli. CRLF iceren deger
-    // (baslik enjeksiyonu) sessizce atlanir.
-    if let Some(cookie) = RequestHeaders::safe_value(headers.cookie.unwrap_or("")) {
-        request = request.header(COOKIE, cookie);
-    }
+    // Ek başlıklar + çerez/referer (apply_to; CRLF'li değer atlanır).
+    let mut request = headers.apply_to(
+        client
+            .get(url)
+            .header(ACCEPT_ENCODING, "identity")
+            .header(ACCEPT_RANGES, "bytes"),
+    );
     let mut range_seg = seg.clone();
     range_seg.done = done;
     if let Some(range) = range_seg.range_header() {
@@ -848,6 +928,78 @@ mod tests {
 
     fn test_data(size: usize) -> Vec<u8> {
         (0..size).map(|i| (i % 251) as u8).collect()
+    }
+
+    /// Başlık yakalayan dosya sunucusu: her isteğin ilgili başlıklarını
+    /// `(ad, değer)` listesine yazar ve Range'i onarır.
+    type CaptureState = (Arc<Vec<u8>>, Arc<std::sync::Mutex<Vec<(String, String)>>>);
+
+    async fn spawn_capture_server(
+        data: Vec<u8>,
+    ) -> (String, Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+        async fn handler(State((data, seen)): State<CaptureState>, headers: HeaderMap) -> Response {
+            {
+                let mut seen = seen.lock().unwrap();
+                for name in ["x-ozel", "cookie", "referer", "range", "host"] {
+                    if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok()) {
+                        seen.push((name.to_string(), value.to_string()));
+                    }
+                }
+            }
+            let total = data.len() as u64;
+            let range = headers
+                .get(header::RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("bytes="));
+            if let Some(range) = range {
+                let mut split = range.split('-');
+                let start: u64 = split.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                let end: u64 = split
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(total.saturating_sub(1));
+                let start = start.min(total.saturating_sub(1));
+                let end = end.min(total.saturating_sub(1));
+                let slice = data[start as usize..=end as usize].to_vec();
+                return Response::builder()
+                    .status(206)
+                    .header(header::CONTENT_LENGTH, slice.len().to_string())
+                    .header(
+                        header::CONTENT_RANGE,
+                        format!("bytes {start}-{end}/{total}"),
+                    )
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .body(Body::from(slice))
+                    .unwrap();
+            }
+            Response::builder()
+                .status(200)
+                .header(header::CONTENT_LENGTH, total.to_string())
+                .header(header::ACCEPT_RANGES, "bytes")
+                .body(Body::from(data.as_ref().clone()))
+                .unwrap()
+        }
+
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route("/file", get(handler))
+            .with_state((Arc::new(data), seen.clone()));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}/file"), seen)
+    }
+
+    fn seen_values(seen: &Arc<std::sync::Mutex<Vec<(String, String)>>>, name: &str) -> Vec<String> {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+            .collect()
     }
 
     /// Ilk `fail_times` istekte `status` donen, sonra normal servis eden sunucu.
@@ -1380,6 +1532,193 @@ mod tests {
             .map(|m| m.len())
             .unwrap_or(0);
         assert!(written < data.len() as u64, "yazilan: {written}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ek_baslik_sunucuya_ulasir_ve_probe_da_gider() {
+        let data = test_data(20_000);
+        let (url, seen) = spawn_capture_server(data.clone()).await;
+        let client = build_client();
+        let extra = vec![("X-Ozel".to_string(), "hydra-test".to_string())];
+        let headers = RequestHeaders::with_extra(None, None, Some(&extra));
+
+        // Probe (HEAD/Range) yolu da ek başlığı taşımalı.
+        let probe = probe_with(&client, &url, headers).await.unwrap();
+        assert_eq!(probe.total, Some(data.len() as u64));
+        assert!(
+            seen_values(&seen, "x-ozel")
+                .iter()
+                .any(|v| v == "hydra-test"),
+            "probe isteğinde ek başlık yok: {:?}",
+            seen.lock().unwrap().clone()
+        );
+
+        // Segment indirmesi de aynı başlığı göndermeli.
+        let dir = tempfile::tempdir().unwrap();
+        let parts = dir.path().join("parts");
+        let cancel = CancelToken::new();
+        let limiter = RateLimiter::new(0);
+        let segments = vec![Segment {
+            index: 0,
+            start: 0,
+            end: Some(data.len() as u64 - 1),
+            done: 0,
+        }];
+        let progress = vec![AtomicU64::new(0)];
+        download_segments(DownloadRequest {
+            client: &client,
+            url: &url,
+            headers,
+            segments: &segments,
+            parts_dir: &parts,
+            cancel: &cancel,
+            progress: &progress,
+            limiter: &limiter,
+            on_retry: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(parts.join("0.part")).unwrap(), data);
+        assert!(
+            seen_values(&seen, "x-ozel")
+                .iter()
+                .any(|v| v == "hydra-test"),
+            "indirme isteğinde ek başlık yok"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ek_baslik_rangei_ezemez() {
+        let data = test_data(20_000);
+        let (url, seen) = spawn_capture_server(data.clone()).await;
+        let client = build_client();
+        // Kötü niyetli/buggy istemci Range'i ezmeye çalışıyor (iki yazım).
+        let extra = vec![
+            ("Range".to_string(), "bytes=0-0".to_string()),
+            ("RANGE".to_string(), "bytes=0-9".to_string()),
+            ("Host".to_string(), "baska-host".to_string()),
+        ];
+        let headers = RequestHeaders::with_extra(None, None, Some(&extra));
+        let segments = vec![Segment {
+            index: 0,
+            start: 1000,
+            end: Some(1999),
+            done: 0,
+        }];
+        let dir = tempfile::tempdir().unwrap();
+        let parts = dir.path().join("parts");
+        let cancel = CancelToken::new();
+        let limiter = RateLimiter::new(0);
+        let progress = vec![AtomicU64::new(0)];
+        download_segments(DownloadRequest {
+            client: &client,
+            url: &url,
+            headers,
+            segments: &segments,
+            parts_dir: &parts,
+            cancel: &cancel,
+            progress: &progress,
+            limiter: &limiter,
+            on_retry: None,
+        })
+        .await
+        .unwrap();
+        // İndirme motorun kendi aralığıyla tamamlandı.
+        assert_eq!(
+            std::fs::read(parts.join("0.part")).unwrap(),
+            data[1000..2000].to_vec(),
+            "extra Range indirmeyi bozmuş olmamalı"
+        );
+        let ranges = seen_values(&seen, "range");
+        assert!(!ranges.is_empty(), "Range isteği bekleniyordu");
+        assert!(
+            ranges.iter().all(|v| v == "bytes=1000-1999"),
+            "sunucuya motor Range'i gitmeli, gelenler: {ranges:?}"
+        );
+        // Host hedeften türetilmeli; extra'daki değer asla gitmemeli.
+        assert!(
+            seen_values(&seen, "host").iter().all(|v| v != "baska-host"),
+            "extra Host sızmış: {:?}",
+            seen_values(&seen, "host")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ayri_cookie_referer_ek_basligi_ezer() {
+        let data = test_data(5_000);
+        let (url, seen) = spawn_capture_server(data).await;
+        let client = build_client();
+        let extra = vec![
+            ("Cookie".to_string(), "extra=1".to_string()),
+            ("Referer".to_string(), "https://extra/".to_string()),
+            ("X-Ozel".to_string(), "kalir".to_string()),
+        ];
+        let headers =
+            RequestHeaders::with_extra(Some("https://site/izle"), Some("sid=gercek"), Some(&extra));
+        let segments = vec![Segment {
+            index: 0,
+            start: 0,
+            end: Some(4_999),
+            done: 0,
+        }];
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = CancelToken::new();
+        let limiter = RateLimiter::new(0);
+        let progress = vec![AtomicU64::new(0)];
+        download_segments(DownloadRequest {
+            client: &client,
+            url: &url,
+            headers,
+            segments: &segments,
+            parts_dir: &dir.path().join("parts"),
+            cancel: &cancel,
+            progress: &progress,
+            limiter: &limiter,
+            on_retry: None,
+        })
+        .await
+        .unwrap();
+        let cookies = seen_values(&seen, "cookie");
+        assert!(!cookies.is_empty(), "Cookie bekleniyordu");
+        assert!(
+            cookies.iter().all(|v| v == "sid=gercek"),
+            "ayrı cookie alanı ezmeli, gelenler: {cookies:?}"
+        );
+        let referers = seen_values(&seen, "referer");
+        assert!(
+            referers.iter().all(|v| v == "https://site/izle"),
+            "ayrı referer alanı ezmeli, gelenler: {referers:?}"
+        );
+        assert!(
+            seen_values(&seen, "x-ozel").iter().any(|v| v == "kalir"),
+            "çarpışmayan ek başlık kalmalı"
+        );
+    }
+
+    #[test]
+    fn proxy_override_istemcisi_kurulur_ve_hatayi_bildirir() {
+        // Boş override = proxiesiz istemci kurulur.
+        assert!(build_client_with_proxy_override("").is_ok());
+        assert!(build_client_with_proxy_override("   ").is_ok());
+        // Geçerli adresler istemci kurar (ağa bağlanma gerekmez).
+        for iyi in [
+            "http://127.0.0.1:8080",
+            "https://proxy.example:3128",
+            "socks5://127.0.0.1:1080",
+            "socks5h://proxy.local:1080",
+        ] {
+            assert!(
+                build_client_with_proxy_override(iyi).is_ok(),
+                "kurulmalı: {iyi}"
+            );
+        }
+        // Geçersiz adres sessizce geçilmez: Err döner.
+        for kotu in ["http://[::1", "://bozuk", "http://"] {
+            let err = build_client_with_proxy_override(kotu)
+                .err()
+                .unwrap_or_else(|| panic!("hata vermeli: {kotu}"));
+            assert!(!err.is_empty(), "anlamlı hata metni: {kotu}");
+        }
     }
 
     #[test]

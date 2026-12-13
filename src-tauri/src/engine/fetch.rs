@@ -2,7 +2,7 @@
 
 use super::http::{RequestHeaders, Timeouts};
 use futures_util::StreamExt;
-use reqwest::header::{ACCEPT_ENCODING, COOKIE, RANGE, REFERER};
+use reqwest::header::{ACCEPT_ENCODING, RANGE};
 use reqwest::Client;
 use std::time::Duration;
 
@@ -154,13 +154,9 @@ async fn fetch_inner(
     range: Option<(u64, Option<u64>)>,
     limit: Option<u64>,
 ) -> Result<Vec<u8>, String> {
-    let mut request = client.get(url).header(ACCEPT_ENCODING, "identity");
-    if let Some(referer) = RequestHeaders::safe_value(headers.referer.unwrap_or("")) {
-        request = request.header(REFERER, referer);
-    }
-    if let Some(cookie) = RequestHeaders::safe_value(headers.cookie.unwrap_or("")) {
-        request = request.header(COOKIE, cookie);
-    }
+    // Ek başlıklar + çerez/referer ortak yoldan (cookie/referer ezer,
+    // Range/Host korunur); motor Range'i en son yazılır.
+    let mut request = headers.apply_to(client.get(url).header(ACCEPT_ENCODING, "identity"));
     if let Some((start, length)) = range {
         let spec = match length {
             Some(length) => format!("bytes={start}-{}", start + length - 1),
@@ -223,6 +219,21 @@ mod tests {
         )
         .await;
         assert!(result.is_err(), "bağlantı kurulamayan adres hata vermeli");
+    }
+
+    #[test]
+    fn korunan_baslik_adlari_extra_ile_ezilemez() {
+        use super::super::http::is_protected_header;
+        // Range/Host her yazımda korunur (motor kendi Range'ini yazar,
+        // Host hedeften türer); boşluklu yazım da aynı sayılır.
+        for name in [
+            "Range", "range", "RANGE", "Host", "host", "HOST", " range ", " host",
+        ] {
+            assert!(is_protected_header(name), "korunmalı: {name:?}");
+        }
+        for name in ["Cookie", "Referer", "X-Ozel", "User-Agent", "Accept"] {
+            assert!(!is_protected_header(name), "korunmamalı: {name:?}");
+        }
     }
 
     #[test]
