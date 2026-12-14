@@ -57,10 +57,12 @@ const APP_INFO = {
     tls: false,
   },
   webQr: null,
+  // Gerçek backend ile aynı sözleşme: `appInfo` ucuzdur, sürüm gelmez;
+  // sürüm `ytdlpStatus` ile arkadan alınır (B3 ayrımı).
   ytdlp: {
     available: true,
     path: "C:\\tools\\yt-dlp.exe",
-    version: "2026.10.01",
+    version: null,
   },
   uptimeSecs: 3720,
 };
@@ -473,6 +475,15 @@ export const api = {
     const extra = window.__hydraMock?.delayMs?.appInfo ?? 0;
     if (extra > 0) await new Promise((resolve) => setTimeout(resolve, extra));
     return { ...APP_INFO };
+  },
+  ytdlpStatus: async () => {
+    calls.ytdlpStatus = (calls.ytdlpStatus ?? 0) + 1;
+    await wait();
+    // Gecikme taklidi: `window.__hydraMock.delayMs.ytdlpStatus`
+    // (soğuk `--version` sorgusu; açılış bunu beklememeli).
+    const extra = window.__hydraMock?.delayMs?.ytdlpStatus ?? 0;
+    if (extra > 0) await new Promise((resolve) => setTimeout(resolve, extra));
+    return { ...APP_INFO.ytdlp, version: "2026.10.01" };
   },
   captureStatus: async () => {
     calls.captureStatus += 1;

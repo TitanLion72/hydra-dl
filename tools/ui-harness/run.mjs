@@ -2425,6 +2425,52 @@ export async function check() {
     await page.waitForSelector("#settings-drawer", { state: "hidden", timeout: 10_000 });
     apiPatch = "";
 
+    // --- 6a-B3. Acilis: yavas yt-dlp sorgusu listeyi/dili bekletmez ---------
+    // Mock: `ytdlpStatus` 3 sn gecikir, dil "en" gelir. Liste + dil +
+    // odak + capture gostergesi 2 sn icinde boyamali; surum metni arkadan
+    // gelip ayarlardaki durumu yine de guncellemeli.
+    apiPatch =
+      '\nSETTINGS.language = "en";\nwindow.__hydraMock.delayMs = { ytdlpStatus: 3000 };\n';
+    const bootStartedAt = Date.now();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#empty:not([hidden])", { timeout: 10_000 });
+    const emptyMs = Date.now() - bootStartedAt;
+    check(emptyMs < 2000, `B3: ilk liste 3 sn'lik yt-dlp sorgusuna ragmen hizli boyandi (${emptyMs} ms)`);
+    await page.waitForFunction(() => document.documentElement.lang === "en", null, {
+      timeout: 10_000,
+    });
+    const langMs = Date.now() - bootStartedAt;
+    check(langMs < 2000, `B3: dil ayari paralel geldi (${langMs} ms, lang=en)`);
+    check(
+      ((await page.locator("#add-btn").textContent()) ?? "").includes("Add"),
+      "B3: ekle dugmesi Ingilizce boyandi",
+    );
+    check(
+      (await page.evaluate(() => document.activeElement?.id)) === "url-input",
+      "B3: odak yt-dlp sorgusu beklenmeden adres alanina verildi",
+    );
+    await page.waitForFunction(
+      () => (document.querySelector("#capture-label")?.textContent ?? "").includes("6712"),
+      null,
+      { timeout: 10_000 },
+    );
+    check(true, "B3: capture gostergesi hizli appInfo ile guncellendi");
+    check(
+      (await page.evaluate(() => window.__hydraCalls.ytdlpStatus ?? 0)) > 0,
+      "B3: yt-dlp durumu arkadan sorgulandi",
+    );
+    await page.click("#settings-btn");
+    await page.waitForSelector("#settings-drawer:not([hidden])", { timeout: 10_000 });
+    await page.waitForFunction(
+      () => (document.querySelector("#ytdlp-status")?.textContent ?? "").includes("2026.10.01"),
+      null,
+      { timeout: 15_000 },
+    );
+    check(true, "B3: geciken yt-dlp surumu ayarlardaki durumu arkadan guncelledi");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#settings-drawer", { state: "hidden", timeout: 10_000 });
+    apiPatch = "";
+
     // --- 6b. Tema: kontrast + odak halkasi + hareket tercihi --------------
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => Boolean(window.__hydraCalls), null, { timeout: 20_000 });

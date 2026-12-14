@@ -2182,8 +2182,9 @@ async function boot() {
   bindLifecycle();
 
   setConnection("pending", "Bağlanıyor…");
-  // Dil ayarını ilk boyamadan önce uygula (Türkçe yanıp İngilizce'ye dönmesin).
-  await loadSettings();
+  // Açılış kritik yolu yalnız liste: ayarlar (+ dil) ve yt-dlp durumu
+  // arkadan gelir; yavaş ayarlar yanıtı ilk boyamayı bekletmez.
+  void loadSettings();
   const ok = await loadDownloads();
   if (!ok) {
     els.skeleton.hidden = true;

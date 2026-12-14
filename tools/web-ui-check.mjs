@@ -94,6 +94,7 @@ async function mockApi(
     torrentFilesDelayMs = 250,
     torrentFilesMode = "ok",
     settingsUnauthorized = false,
+    settingsDelayMs = 0,
   },
 ) {
   let installed = available;
@@ -278,6 +279,9 @@ async function mockApi(
     });
   });
   await page.route("**/settings", async (route) => {
+    if (settingsDelayMs && route.request().method() === "GET") {
+      await new Promise((resolve) => setTimeout(resolve, settingsDelayMs));
+    }
     if (settingsUnauthorized && route.request().method() === "GET") {
       await route.fulfill({
         status: 401,
@@ -980,6 +984,29 @@ try {
       "cihaz kaydı sunucu ayarı PUT'u göndermedi",
     );
     check(await page.locator("#devicePanel").isVisible(), "kayıt sonrası cihaz paneli hâlâ görünür");
+    await page.close();
+  }
+
+  // 15) B3: ayarlar 3 sn gecikse de ilk liste bekletmeden boyanır.
+  {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await mockApi(page, { available: true, settingsDelayMs: 3000 });
+    const startedAt = Date.now();
+    await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#list .card", { timeout: 15000 });
+    const firstPaintMs = Date.now() - startedAt;
+    check(
+      firstPaintMs < 2000,
+      `B3 mobil: ilk liste 3 sn'lik ayarlar gecikmesine rağmen hızlı boyandı (${firstPaintMs} ms)`,
+    );
+    check((await page.locator("#list .card").count()) === 2, "B3 mobil: iki kart göründü");
+    // Ayarlar arkadan gelir: sekmeye gidince form sonunda yüklenir.
+    await page.click('.tab[data-view="settings"]');
+    await page.waitForSelector("#settingsForm:not([hidden])", { timeout: 15000 });
+    check(true, "B3 mobil: geciken ayarlar arkadan yüklendi");
+    check(errors.length === 0, `B3 mobil konsol hatası yok (${errors.join(" | ")})`);
     await page.close();
   }
 } finally {

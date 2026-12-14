@@ -179,13 +179,21 @@ pub async fn save_settings(state: St<'_>, settings: Settings) -> Result<Settings
 }
 
 #[tauri::command]
-pub async fn get_app_info(state: St<'_>) -> Result<AppInfo, String> {
+pub fn get_app_info(state: St<'_>) -> Result<AppInfo, String> {
     let settings = state.settings();
     let state_path = {
         let store = state.store.lock().unwrap();
         store.state_path().to_string_lossy().to_string()
     };
-    let ytdlp = ytdlp::status(&state.app, &settings.ytdlp_path).await;
+    // Açılış kritik yolu: yt-dlp `--version` süreç sorgusu (önbellek yoksa
+    // 8 sn timeout) burada beklenmez; yalnız yol çözümü (ucuz) döner.
+    // Sürüm ayrı `get_ytdlp_status` komutuyla arayüz tarafından arkadan alınır.
+    let ytdlp_path = ytdlp::resolve(&state.app, &settings.ytdlp_path);
+    let ytdlp = YtdlpStatus {
+        available: ytdlp_path.is_some(),
+        path: ytdlp_path.map(|p| p.to_string_lossy().to_string()),
+        version: None,
+    };
     let web_status = web::status(state.inner());
     let web_qr = web_status
         .url
@@ -210,15 +218,12 @@ pub async fn get_app_info(state: St<'_>) -> Result<AppInfo, String> {
     })
 }
 
+/// Tam yt-dlp durumu (sürüm sorgusu dahil). Açılışta `get_app_info`'dan
+/// ayrı, arkadan çağrılır; önbellek ılıkken ucuz, soğukken saniyeler sürebilir.
 #[tauri::command]
-pub fn get_ytdlp_status(state: St<'_>) -> Result<YtdlpStatus, String> {
+pub async fn get_ytdlp_status(state: St<'_>) -> Result<YtdlpStatus, String> {
     let settings = state.settings();
-    let path = ytdlp::resolve(&state.app, &settings.ytdlp_path);
-    Ok(YtdlpStatus {
-        available: path.is_some(),
-        path: path.map(|p| p.to_string_lossy().to_string()),
-        version: None,
-    })
+    Ok(ytdlp::status(&state.app, &settings.ytdlp_path).await)
 }
 
 /// Ayarları dosyaya aktarır (masaüstü). `includeToken` yalnız kullanıcı

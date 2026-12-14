@@ -280,6 +280,8 @@ export const api = {
   saveSettings: (settings: Settings) =>
     invoke<Settings>("save_settings", { settings }),
   appInfo: () => invoke<AppInfo>("get_app_info"),
+  /** Tam yt-dlp durumu (sürüm dahil); açılış kritik yolundan ayrı, arkadan çağrılır. */
+  ytdlpStatus: () => invoke<YtdlpStatus>("get_ytdlp_status"),
   captureStatus: () => invoke<CaptureStatus>("get_capture_status"),
   webStatus: () => invoke<WebStatus>("get_web_status"),
   openDownload: (id: string) => invoke<void>("open_download", { id }),

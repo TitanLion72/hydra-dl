@@ -8,6 +8,7 @@ import {
   type AppInfo,
   type Download,
   type Settings,
+  type YtdlpStatus,
 } from "./api";
 import { localizeDom, setLanguage, tt } from "./i18n";
 import {
@@ -52,6 +53,8 @@ const footerInfo = $("#footer-info");
 let downloads: Download[] = [];
 let settings: Settings | null = null;
 let info: AppInfo | null = null;
+/** `appInfo` gelmeden biten yt-dlp sorgusunun sonucu (birleştirilmek üzere). */
+let pendingYtdlp: YtdlpStatus | null = null;
 let probing = false;
 /** Ekleme çubuğunda seçilen hedef klasör; boşsa ayarlardaki indirme klasörü. */
 let sessionDir: string | null = null;
@@ -210,11 +213,38 @@ selectbar.addEventListener("click", (event) => {
 content.addEventListener("scroll", () => scheduleScrollRender(visibleDownloads, selection), { passive: true });
 window.addEventListener("resize", () => scheduleScrollRender(visibleDownloads, selection));
 
+/**
+ * yt-dlp sürüm durumunu arkadan tazeler: `appInfo` ucuz (sürümsüz) gelir,
+ * sürüm sorgusu saniyeler sürebilir. Sonuç mevcut bilgiye işlenir ve
+ * ayarlar ekranındaki durum metni yerinde güncellenir.
+ */
+async function refreshYtdlpStatus() {
+  try {
+    const status = await api.ytdlpStatus();
+    if (info) {
+      info = { ...info, ytdlp: status };
+      refreshYtdlpStatusText();
+    } else {
+      pendingYtdlp = status;
+    }
+  } catch {
+    // Durum göstergesi kozmetik; açılışı bozmadan sessiz geç.
+  }
+}
+
 async function loadInfo() {
   try {
-    info = await api.appInfo();
+    const fresh = await api.appInfo();
+    // Ucuz bilgi sürümsüz gelir: bilinen sürümü ezme, arkadan tazele.
+    if (!fresh.ytdlp.version && info?.ytdlp?.version) {
+      fresh.ytdlp = info.ytdlp;
+    } else if (!fresh.ytdlp.version && pendingYtdlp?.version) {
+      fresh.ytdlp = pendingYtdlp;
+    }
+    info = fresh;
     updateCapture(info);
     footerInfo.textContent = `Hydra DL v${info.version} · ${info.downloadDir}`;
+    if (!fresh.ytdlp.version) void refreshYtdlpStatus();
   } catch (err) {
     console.error(err);
   }
@@ -245,6 +275,8 @@ initSettings({
   },
   getInfo: () => info,
   setInfo: (i) => {
+    // Ayarlar ekranı ucuz (sürümsüz) bilgiyi yazar; arkadan gelen sürümü ezme.
+    if (!i.ytdlp.version && info?.ytdlp?.version) i = { ...i, ytdlp: info.ytdlp };
     info = i;
   },
   loadInfo: () => loadInfo(),
@@ -277,20 +309,24 @@ async function bootstrap() {
     onYtdlpInstall(renderInstallProgress),
   ]);
 
-  try {
-    downloads = await api.list();
+  // Açılış kritik yolu: liste + ayarlar **paralel**; yt-dlp sürüm sorgusu
+  // (ve ucuz kalan appInfo) zinciri bekletmez, arkadan göstergeleri tazeler.
+  void loadInfo();
+  const [listResult, settingsResult] = await Promise.allSettled([
+    api.list(),
+    api.getSettings(),
+  ]);
+  if (listResult.status === "fulfilled") {
+    downloads = listResult.value;
     render();
     refreshDetail(downloads);
-  } catch (err) {
-    toast(tt`Liste alınamadı: ${String(err)}`, "error");
+  } else {
+    toast(tt`Liste alınamadı: ${String(listResult.reason)}`, "error");
   }
-  await loadInfo();
+  if (settingsResult.status === "fulfilled") {
+    settings = settingsResult.value;
+  }
   // Dil ayarını uygula ve statik HTML metinlerini çevir.
-  try {
-    settings = await api.getSettings();
-  } catch {
-    // Ayar okunamazsa varsayılan dil (Türkçe) ile devam et.
-  }
   applyLanguage(settings?.language ?? "tr");
   // Açılışta sessiz güncelleme kontrolü (ayar açıksa) + yarım kalan kurulum.
   if (settings?.updateCheck !== false) {
