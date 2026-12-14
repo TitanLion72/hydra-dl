@@ -705,6 +705,7 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
         let extra_vec = extra_headers_vec(&local.extra_headers);
         let limiter = worker_limiter(&state, &local);
         let result = http::download_segments(http::DownloadRequest {
+            expected_total: local.total_bytes,
             client: &client,
             url: &local.url,
             headers: http::RequestHeaders::with_extra(
@@ -718,6 +719,7 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
             progress: progress.as_slice(),
             limiter: &limiter,
             on_retry: Some(&on_retry),
+            etag: local.etag.as_deref(),
         })
         .await;
         state.sync_progress(&id, &progress);
@@ -748,6 +750,9 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
                 let _ = tokio::fs::create_dir_all(&parts_dir).await;
                 local.resumable = false;
                 local.connections = 1;
+                // Tek bağlantıyla baştan inilecek: eski ETag/If-Range artık
+                // taşınmaz (200 gövdesi kabul edilecek; bkz. attempt_once).
+                local.etag = None;
                 local.segments = plan_segments(local.total_bytes, false, 1);
                 progress = Arc::new(new_atomics(&local.segments));
                 state
@@ -758,6 +763,7 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
                 state.update_item(&id, |item| {
                     item.resumable = false;
                     item.connections = 1;
+                    item.etag = None;
                     item.segments = local.segments.clone();
                     item.retry = None;
                 });
@@ -1293,7 +1299,7 @@ pub async fn add(
     }
     let use_media = wants_media && ytdlp_path.is_some();
 
-    let (filename, total_bytes, resumable, mime, kind) = if use_hls {
+    let (filename, total_bytes, resumable, mime, kind, etag) = if use_hls {
         // Seçili varyant varsa probe da ondan başlar (uzantı ona göre).
         let start_url = crate::engine::hls::chosen_start_url(url, options.format.as_deref());
         let probe = crate::engine::hls::probe_playlist(&probe_client, &start_url, headers).await?;
@@ -1319,6 +1325,7 @@ pub async fn add(
                 "video/mp2t".to_string()
             }),
             Kind::Hls,
+            None,
         )
     } else if use_dash {
         let _probe = crate::engine::dash::probe(&probe_client, url, headers).await?;
@@ -1339,6 +1346,7 @@ pub async fn add(
             true,
             Some("video/mp4".to_string()),
             Kind::Dash,
+            None,
         )
     } else if use_media {
         let guessed = options
@@ -1346,7 +1354,14 @@ pub async fn add(
             .clone()
             .or_else(|| util::filename_from_url(url))
             .unwrap_or_else(|| "medya".into());
-        (guessed, None, true, Some("media".to_string()), Kind::Media)
+        (
+            guessed,
+            None,
+            true,
+            Some("media".to_string()),
+            Kind::Media,
+            None,
+        )
     } else {
         let probe = http::probe_with(
             &probe_client,
@@ -1374,6 +1389,8 @@ pub async fn add(
             probe.resumable,
             Some(mime),
             Kind::Http,
+            // Yalnız güçlü ETag saklanır (zayıf/zayıf biçimli probe'da None).
+            probe.etag,
         )
     };
 
@@ -1432,6 +1449,7 @@ pub async fn add(
         not_before: options.not_before.clone().filter(|v| !v.trim().is_empty()),
         extra_headers: options.headers.clone(),
         proxy_url: options.proxy_url.clone(),
+        etag,
     };
 
     {
@@ -1600,6 +1618,7 @@ async fn add_torrent(
         not_before: options.not_before.clone().filter(|v| !v.trim().is_empty()),
         extra_headers: options.headers.clone(),
         proxy_url: options.proxy_url.clone(),
+        etag: None,
     };
     {
         let mut store = state.store.lock().unwrap();
@@ -2271,6 +2290,7 @@ mod tests {
             not_before: None,
             extra_headers: None,
             proxy_url: None,
+            etag: None,
         }
     }
 

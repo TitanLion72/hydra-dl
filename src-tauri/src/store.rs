@@ -572,6 +572,7 @@ mod tests {
             not_before: None,
             extra_headers: None,
             proxy_url: None,
+            etag: None,
         }
     }
 

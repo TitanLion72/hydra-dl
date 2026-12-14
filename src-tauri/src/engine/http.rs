@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use reqwest::header::{
     ACCEPT_ENCODING, ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
-    CONTENT_TYPE, COOKIE, RANGE, REFERER, RETRY_AFTER,
+    CONTENT_TYPE, COOKIE, ETAG, IF_RANGE, RANGE, REFERER, RETRY_AFTER,
 };
 use reqwest::{Client, StatusCode};
 use std::fmt;
@@ -88,6 +88,9 @@ pub struct Probe {
     pub resumable: bool,
     pub filename: Option<String>,
     pub mime: Option<String>,
+    /// Sunucudan gelen **güçlü** ETag (tırnaklı biçimiyle, örn. `"abc123"`).
+    /// Zayıf (`W/`) ETag buraya **girmez** — `If-Range` için kullanılamaz.
+    pub etag: Option<String>,
 }
 
 #[derive(Debug)]
@@ -95,6 +98,10 @@ pub enum HttpError {
     Cancelled,
     /// Sunucu Range'i yok saydi (200 dondu); tek baglantiya dusulmeli.
     RangeIgnored,
+    /// Kaynak indirme sırasında değişti ya da dönen aralık istenenle
+    /// uyumsuz: gövde yazılmaz, **tekrar denenmez** (sessiz birleştirme
+    /// yerine açık kalıcı hata; kullanıcı kaydı görüp baştan başlatabilir).
+    SourceChanged(String),
     /// Sunucu hata durumu dondurdu; `Retry-After` varsa saniye cinsinden.
     Status(u16, Option<Duration>),
     Network(String),
@@ -107,6 +114,7 @@ impl fmt::Display for HttpError {
         match self {
             HttpError::Cancelled => write!(f, "iptal edildi"),
             HttpError::RangeIgnored => write!(f, "sunucu Range istegini yok saydi"),
+            HttpError::SourceChanged(m) => write!(f, "kaynak değişti: {m}"),
             HttpError::Status(code, _) => write!(f, "sunucu {code} dondurdu"),
             HttpError::Network(m) => write!(f, "ag hatasi: {m}"),
             HttpError::Io(m) => write!(f, "disk hatasi: {m}"),
@@ -237,6 +245,114 @@ fn parse_content_range(value: &str) -> Option<u64> {
     }
 }
 
+/// `Content-Range: bytes <start>-<end>/<total>` ayrıştırır (`total` `*`
+/// olabilir). Biçim bozuksa `None`.
+fn parse_content_range_full(value: &str) -> Option<(u64, u64, Option<u64>)> {
+    let rest = value.trim().strip_prefix("bytes ")?.trim();
+    let (range, total) = rest.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    let start: u64 = start.trim().parse().ok()?;
+    let end: u64 = end.trim().parse().ok()?;
+    let total = total.trim();
+    let total = if total == "*" {
+        None
+    } else {
+        Some(total.parse::<u64>().ok()?)
+    };
+    (end >= start).then_some((start, end, total))
+}
+
+/// Güçlü ETag mi? Tırnaklı (`"..."`) ve `W/` öneksiz olmalı; zayıf ETag
+/// `If-Range` doğrulamasında kaynak sürümünü kanıtlayamaz, saklanmaz da
+/// gönderilmez de. Geçerliyse kırpılmış hâliyle döner.
+pub fn strong_etag(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 8 * 1024
+        || trimmed.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+    {
+        return None;
+    }
+    // Zayıf gösterge: W/ (büyük/küçük fark etmez).
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("w/") {
+        return None;
+    }
+    // Güçlü ETag tırnaklıdır; tırnaksız değer RFC'de ETag sayılmaz.
+    let inner_ok = trimmed.len() >= 2
+        && trimmed.starts_with('"')
+        && trimmed.ends_with('"')
+        && !trimmed[1..trimmed.len() - 1].contains('"');
+    inner_ok.then(|| trimmed.to_string())
+}
+
+fn header_strong_etag(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    headers
+        .get(ETAG)
+        .and_then(|v| v.to_str().ok())
+        .and_then(strong_etag)
+}
+
+/// 206 yanıtının `Content-Range`'i istenen dilimle doğrulanır. Uyumsuzluk
+/// kalıcı hatadır: yanlış aralığın gövdesi segment dosyasına **yazılmaz**.
+///
+/// - `want_start`: istenen ilk bayt (segment başlangıcı + diskten devam ofseti)
+/// - `want_end`: segmentin son baytı (`None` = ucu açık akış, her bitiş kabul).
+///   Dönen bitiş bundan **küçük** olamaz; büyük olabilir (sunucu isteğinden
+///   fazlasını verebilir — yazıcı segment boyuyla keser).
+/// - `expected_total`: probe'dan bilinen kaynak toplamı (`Some` ise
+///   `Content-Range` totali bununla tutarlı olmalı; `*` total kabul edilir).
+///   Segment listesinden türetilmez: tekil/kısmi segment çağrıları kaynak
+///   toplamından küçük olabilir.
+fn validate_partial_range(
+    header_value: Option<&str>,
+    want_start: u64,
+    want_end: Option<u64>,
+    expected_total: Option<u64>,
+) -> Result<(), HttpError> {
+    let mismatch = |detail: String| {
+        let want_end_text = want_end
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "*".to_string());
+        HttpError::SourceChanged(format!(
+            "sunucu aralık uyumsuz (istenen {want_start}-{want_end_text}): {detail}"
+        ))
+    };
+    let Some(value) = header_value else {
+        return Err(mismatch("Content-Range başlığı yok".into()));
+    };
+    let Some((start, end, total)) = parse_content_range_full(value) else {
+        return Err(mismatch(format!("Content-Range çözümlenemedi: {value:?}")));
+    };
+    if start != want_start {
+        return Err(mismatch(format!(
+            "başlangıç {start} != istenen {want_start}"
+        )));
+    }
+    if let Some(want) = want_end {
+        if end < want {
+            return Err(mismatch(format!(
+                "bitiş {end}, istenenin ({want}) altında — dilim kısa vaat edildi"
+            )));
+        }
+    }
+    if let Some(total) = total {
+        if end >= total {
+            return Err(mismatch(format!(
+                "bitiş {end}, toplam {total} ile tutarsız"
+            )));
+        }
+        if let Some(plan) = expected_total {
+            if total != plan {
+                return Err(mismatch(format!(
+                    "toplam {total} != beklenen toplam {plan} (kaynak değişmiş olabilir)"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Indirmeden once boyut / Range destegi / dosya adi kesfet.
 ///
 /// Gecici sunucu hatasinda (429/503/5xx) baglanti kurulurken de yeniden denenir;
@@ -320,6 +436,7 @@ async fn probe_once(
                     .get(CONTENT_TYPE)
                     .and_then(|v| v.to_str().ok())
                     .map(|v| v.split(';').next().unwrap_or(v).trim().to_string()),
+                etag: header_strong_etag(headers),
             });
         }
         // Gecici hata: GET'e dusmek yerine bekle ve tekrar dene.
@@ -378,6 +495,7 @@ async fn probe_once(
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .map(|v| v.split(';').next().unwrap_or(v).trim().to_string()),
+        etag: header_strong_etag(headers),
     })
 }
 
@@ -385,7 +503,9 @@ async fn probe_once(
 /// `Range`'i motor kurar, `Host`'u reqwest hedeften türetir.
 pub(crate) fn is_protected_header(name: &str) -> bool {
     let trimmed = name.trim();
-    trimmed.eq_ignore_ascii_case("range") || trimmed.eq_ignore_ascii_case("host")
+    trimmed.eq_ignore_ascii_case("range")
+        || trimmed.eq_ignore_ascii_case("host")
+        || trimmed.eq_ignore_ascii_case("if-range")
 }
 
 /// Başlık adı token (RFC 7230) biçimde mi? Boşluk/`:`/kontrol karakteri içeren
@@ -519,6 +639,12 @@ pub struct DownloadRequest<'a> {
     pub limiter: &'a RateLimiter,
     /// Tekrar deneme basladiginda cagrilir (arayuzde "yeniden deneniyor" gostermek icin).
     pub on_retry: Option<RetryHook<'a>>,
+    /// Probe'dan saklanan güçlü ETag; devam isteklerinde `If-Range` gönderilir.
+    /// Zayıf değer geçse bile `strong_etag` ile ikinci kez doğrulanır.
+    pub etag: Option<&'a str>,
+    /// Probe'dan bilinen kaynak toplam boyutu; Content-Range totali bununla
+    /// doğrulanır. `None` = bilinmiyor (yalnız başlangıç/bitiş doğrulanır).
+    pub expected_total: Option<u64>,
 }
 
 /// Segmentleri paralel indirir. `progress[i]`, i. segmentin mutlak yazilmis
@@ -534,14 +660,32 @@ pub async fn download_segments(request: DownloadRequest<'_>) -> Result<(), HttpE
         progress,
         limiter,
         on_retry,
+        etag,
+        expected_total,
     } = request;
     fs::create_dir_all(parts_dir)
         .await
         .map_err(|e| HttpError::Io(e.to_string()))?;
 
+    // Content-Range totali yalnız probe'dan bilinen_toplamla doğrulanır;
+    // segment listesinden türetilmez (kısmi listeler kaynak toplamından
+    // küçük olabilir — başlangıç/bitiş doğrulaması yine devrededir).
+    // (expected_total probe'dan taşınır; segment listesinden türetilmez.)
+    let strong = etag.and_then(strong_etag);
+
     let tasks = segments.iter().zip(progress.iter()).map(|(seg, done)| {
         download_one(
-            client, url, headers, seg, parts_dir, cancel, done, limiter, on_retry,
+            client,
+            url,
+            headers,
+            seg,
+            parts_dir,
+            cancel,
+            done,
+            limiter,
+            on_retry,
+            strong.as_deref(),
+            expected_total,
         )
     });
     // Ilk kalici hata digerlerini de durdurur; yarim kalan parcalar sonraki denemede surer.
@@ -560,6 +704,8 @@ async fn download_one(
     progress: &AtomicU64,
     limiter: &RateLimiter,
     on_retry: Option<RetryHook<'_>>,
+    etag: Option<&str>,
+    expected_total: Option<u64>,
 ) -> Result<(), HttpError> {
     let mut attempt = 0u32;
     loop {
@@ -573,6 +719,8 @@ async fn download_one(
             progress,
             limiter,
             Timeouts::default(),
+            etag,
+            expected_total,
         )
         .await
         {
@@ -642,17 +790,24 @@ async fn attempt_once(
     progress: &AtomicU64,
     limiter: &RateLimiter,
     timeouts: Timeouts,
+    etag: Option<&str>,
+    expected_total: Option<u64>,
 ) -> Result<(), HttpError> {
     let part = parts_dir.join(format!("{}.part", seg.index));
     let expected = seg.total_len();
 
-    // Onceki kosudan kalan dosyayi dogrula; kayit ile disk uyusmazsa
-    // diskteki gercek uzunlugu esas al.
+    // Devam ofseti her denemede diskten yeniden okunur (değişmez 2):
+    // kayıt (`seg.done`) diskle uyuşmasa da **diskteki gerçek boy** esas —
+    // önceki denemenin yazıp kaydın gerisinde kaldığı baytlar kırpılmaz,
+    // disk kayıttan küçükse de kayıt hayalî ilerleme sayılmaz. Yalnız
+    // disk boyu segment uzunluğunu aşarsa (bozuk/yabancı veri) kırpılır.
+    // `seg.done` bilerek kullanılmaz: aynı `seg` nesnesiyle yapılan
+    // tekrar denemesi bayat kayıtla başlayıp üzerine yazardı.
     let disk_len = fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
-    let mut done = seg.done.min(disk_len);
-    if let Some(len) = expected {
-        done = done.min(len);
-    }
+    let mut done = match expected {
+        Some(len) => disk_len.min(len),
+        None => disk_len,
+    };
     if disk_len != done {
         let file = OpenOptions::new()
             .write(true)
@@ -683,8 +838,19 @@ async fn attempt_once(
     );
     let mut range_seg = seg.clone();
     range_seg.done = done;
-    if let Some(range) = range_seg.range_header() {
+    let requested_start = seg.start + done;
+    let sent_range = range_seg.range_header();
+    if let Some(range) = &sent_range {
         request = request.header(RANGE, range);
+    }
+    // Kaynak sürüm doğrulayıcısı: güçlü ETag varsa devam isteğine
+    // If-Range eklenir. Sunucu sürüm uyumsuzsa Range'i yok sayıp 200
+    // döner; bu durumda gövde mevcut parçayla sessizce birleştirilmez.
+    let sent_if_range = sent_range.is_some() && etag.is_some();
+    if sent_if_range {
+        if let Some(etag) = etag {
+            request = request.header(IF_RANGE, etag);
+        }
     }
 
     let response = tokio::time::timeout(timeouts.request, request.send())
@@ -712,9 +878,65 @@ async fn attempt_once(
     if !status.is_success() {
         return Err(HttpError::Status(status.as_u16(), retry_after));
     }
-    // Range istedik ama tam govde geldi: sunucu desteklemiyor.
-    if status == StatusCode::OK && (seg.start + done) > 0 {
-        return Err(HttpError::RangeIgnored);
+    if status == StatusCode::PARTIAL_CONTENT {
+        // Dönen aralık istenen dilimle doğrulanmadan hiçbir bayt yazılmaz.
+        validate_partial_range(
+            response
+                .headers()
+                .get(CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok()),
+            requested_start,
+            seg.end,
+            expected_total,
+        )?;
+        // Sunucu If-Range'i yok sayıp **yeni** içeriğin aralığını 206 ile
+        // verdiyse yanıt ETag'i saklananla karşılaştırılır: güçlü ve farklı
+        // ETag = kaynak değişti (aralık doğrulaması tek başına yetmez).
+        if let (Some(stored), Some(fresh)) = (etag, header_strong_etag(response.headers())) {
+            if fresh != stored {
+                return Err(HttpError::SourceChanged(format!(
+                    "sunucu ETag'i değişti ({stored} -> {fresh}); aralık yeni içeriğe ait olabilir"
+                )));
+            }
+        }
+    } else if status == StatusCode::OK {
+        // Range istedik ama tam gövde geldi.
+        if sent_if_range {
+            // If-Range'a rağmen 200: sürüm uyumsuzluğu (ya da Range yok
+            // sayma). Yanıt ETag'i saklananla **aynıysa** kaynak aynı,
+            // sunucu Range desteklemiyor demektir → RangeIgnored kurtarma
+            // yolu (yönetici tek bağlantıyla baştan indirir, ETag'i siler).
+            // Farklı/yoksa: kaynak değişmiş sayılır, kalıcı hata — gövde
+            // mevcut parçayla sessizce birleştirilmez.
+            let fresh = header_strong_etag(response.headers());
+            let same_source = matches!((etag, &fresh), (Some(stored), Some(f)) if f == stored);
+            if same_source {
+                return Err(HttpError::RangeIgnored);
+            }
+            return Err(HttpError::SourceChanged(
+                "If-Range sonrası sunucu 200 döndü (kaynak değişmiş olabilir)".into(),
+            ));
+        }
+        if sent_range.is_some() {
+            // If-Range yok: 200 ancak seg0 + tam dosya + sıfırdan başlıyorsa
+            // gövdenin bütünü bu segmente aittir; aksi her durumda gövde
+            // segment gibi yazılamaz (çok parçalı planda ilk parçayı sessizce
+            // bozar, devamda eski baytların üstüne yeni içerik ekler).
+            // `expected_total` manager tarafından probe boyutundan taşınır;
+            // `None` yalnız tekil attempt_once çağrılarında (testler gibi)
+            // olur ve gövde o çağıranın sorumluluğundadır — burada boyut
+            // bilinmeden reddetme.
+            let whole_file = seg.start == 0
+                && done == 0
+                && match (seg.end, expected_total) {
+                    (Some(end), Some(total)) => end + 1 == total,
+                    _ => true,
+                };
+            if !whole_file {
+                return Err(HttpError::RangeIgnored);
+            }
+        }
+        // Range gönderilmediyse (ucu açık akışın ilk isteği) 200 normaldir.
     }
 
     let mut file = OpenOptions::new()
@@ -940,7 +1162,7 @@ mod tests {
         async fn handler(State((data, seen)): State<CaptureState>, headers: HeaderMap) -> Response {
             {
                 let mut seen = seen.lock().unwrap();
-                for name in ["x-ozel", "cookie", "referer", "range", "host"] {
+                for name in ["x-ozel", "cookie", "referer", "range", "host", "if-range"] {
                     if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok()) {
                         seen.push((name.to_string(), value.to_string()));
                     }
@@ -1103,6 +1325,7 @@ mod tests {
             }
         };
         let result = download_segments(DownloadRequest {
+            expected_total: None,
             client: &client,
             url,
             headers: RequestHeaders::default(),
@@ -1112,6 +1335,7 @@ mod tests {
             progress: &progress,
             limiter: &limiter,
             on_retry: Some(&hook),
+            etag: None,
         })
         .await;
         let snapshot = seen.lock().unwrap().clone();
@@ -1306,6 +1530,7 @@ mod tests {
         let progress: Vec<AtomicU64> = segments.iter().map(|_| AtomicU64::new(0)).collect();
 
         download_segments(DownloadRequest {
+            expected_total: None,
             client: &client,
             url: &url,
             headers: RequestHeaders::default(),
@@ -1315,6 +1540,7 @@ mod tests {
             progress: &progress,
             limiter: &limiter,
             on_retry: None,
+            etag: None,
         })
         .await
         .unwrap();
@@ -1346,6 +1572,7 @@ mod tests {
         let cancel = CancelToken::new();
         let limiter = RateLimiter::new(0);
         download_segments(DownloadRequest {
+            expected_total: None,
             client: &client,
             url: &url,
             headers: RequestHeaders::default(),
@@ -1355,6 +1582,7 @@ mod tests {
             progress: &progress,
             limiter: &limiter,
             on_retry: None,
+            etag: None,
         })
         .await
         .unwrap();
@@ -1433,6 +1661,7 @@ mod tests {
         let progress: Vec<AtomicU64> = segments.iter().map(|_| AtomicU64::new(0)).collect();
 
         download_segments(DownloadRequest {
+            expected_total: None,
             client: &client,
             url: &url,
             headers: RequestHeaders::default(),
@@ -1442,6 +1671,7 @@ mod tests {
             progress: &progress,
             limiter: &limiter,
             on_retry: None,
+            etag: None,
         })
         .await
         .expect("kopma sonrasi tekrar denemeyle tamamlanmali");
@@ -1475,6 +1705,7 @@ mod tests {
         let limiter = RateLimiter::new(0);
         let progress = vec![AtomicU64::new(0)];
         let err = download_segments(DownloadRequest {
+            expected_total: None,
             client: &client,
             url: &url,
             headers: RequestHeaders::default(),
@@ -1484,6 +1715,7 @@ mod tests {
             progress: &progress,
             limiter: &limiter,
             on_retry: None,
+            etag: None,
         })
         .await
         .unwrap_err();
@@ -1512,6 +1744,7 @@ mod tests {
         });
 
         let result = download_segments(DownloadRequest {
+            expected_total: None,
             client: &client,
             url: &url,
             headers: RequestHeaders::default(),
@@ -1521,6 +1754,7 @@ mod tests {
             progress: &progress,
             limiter: &limiter,
             on_retry: None,
+            etag: None,
         })
         .await;
         assert!(
@@ -1566,6 +1800,7 @@ mod tests {
         }];
         let progress = vec![AtomicU64::new(0)];
         download_segments(DownloadRequest {
+            expected_total: None,
             client: &client,
             url: &url,
             headers,
@@ -1575,6 +1810,7 @@ mod tests {
             progress: &progress,
             limiter: &limiter,
             on_retry: None,
+            etag: None,
         })
         .await
         .unwrap();
@@ -1611,6 +1847,7 @@ mod tests {
         let limiter = RateLimiter::new(0);
         let progress = vec![AtomicU64::new(0)];
         download_segments(DownloadRequest {
+            expected_total: None,
             client: &client,
             url: &url,
             headers,
@@ -1620,6 +1857,7 @@ mod tests {
             progress: &progress,
             limiter: &limiter,
             on_retry: None,
+            etag: None,
         })
         .await
         .unwrap();
@@ -1666,6 +1904,7 @@ mod tests {
         let limiter = RateLimiter::new(0);
         let progress = vec![AtomicU64::new(0)];
         download_segments(DownloadRequest {
+            expected_total: None,
             client: &client,
             url: &url,
             headers,
@@ -1675,6 +1914,7 @@ mod tests {
             progress: &progress,
             limiter: &limiter,
             on_retry: None,
+            etag: None,
         })
         .await
         .unwrap();
@@ -1777,6 +2017,7 @@ mod tests {
         let started = std::time::Instant::now();
 
         let err = download_segments(DownloadRequest {
+            expected_total: None,
             client: &client,
             url: &url,
             headers: RequestHeaders::default(),
@@ -1786,6 +2027,7 @@ mod tests {
             progress: &progress,
             limiter: &limiter,
             on_retry: None,
+            etag: None,
         })
         .await
         .expect_err("yazma hatasi hata olarak donmeli");
@@ -1900,6 +2142,8 @@ mod tests {
             &progress,
             &limiter,
             timeouts,
+            None,
+            None,
         )
         .await
         .expect_err("askida kalan sunucu hata vermeli");
@@ -2050,6 +2294,7 @@ mod tests {
 
         // 1) Cerez yok -> 403.
         let without = download_segments(DownloadRequest {
+            expected_total: None,
             client: &client,
             url: &url,
             headers: RequestHeaders::default(),
@@ -2059,12 +2304,14 @@ mod tests {
             progress: &progress,
             limiter: &limiter,
             on_retry: None,
+            etag: None,
         })
         .await;
         assert!(without.is_err(), "cerezsiz indirme basarili olmamali");
 
         // 2) Cerez var -> basarili + icerik dogru.
         let with = download_segments(DownloadRequest {
+            expected_total: None,
             client: &client,
             url: &url,
             headers: RequestHeaders::new(None, Some("oturum=dogru")),
@@ -2074,6 +2321,7 @@ mod tests {
             progress: &progress,
             limiter: &limiter,
             on_retry: None,
+            etag: None,
         })
         .await;
         assert!(with.is_ok(), "cerezli indirme basarili olmali: {with:?}");
@@ -2149,6 +2397,376 @@ mod tests {
         assert_eq!(parse_content_range("bytes 100-199/200"), Some(200));
         assert_eq!(parse_content_range("bytes 0-0/*"), None);
         assert_eq!(parse_content_range("sacma"), None);
+    }
+
+    /// ETag'li sunucu: güncel ETag'i her yanıta yazar; `If-Range` uyumsuzsa
+    /// Range'i yok sayıp tam gövdeyi (yeni içerik) 200 ile döner.
+    type EtagState = (
+        Arc<Vec<u8>>,
+        &'static str,
+        Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    );
+
+    async fn spawn_etag_server(
+        data: Vec<u8>,
+        current_etag: &'static str,
+    ) -> (String, Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+        async fn handler(
+            State((data, etag, seen)): State<EtagState>,
+            headers: HeaderMap,
+        ) -> Response {
+            {
+                let mut seen = seen.lock().unwrap();
+                for name in ["range", "if-range"] {
+                    if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok()) {
+                        seen.push((name.to_string(), value.to_string()));
+                    }
+                }
+            }
+            let total = data.len() as u64;
+            let if_range_ok = headers
+                .get(header::IF_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v == etag)
+                .unwrap_or(true);
+            let range = if if_range_ok {
+                headers
+                    .get(header::RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("bytes="))
+            } else {
+                None
+            };
+            if let Some(range) = range {
+                let mut split = range.split('-');
+                let start: u64 = split.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                let end: u64 = split
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(total.saturating_sub(1));
+                let start = start.min(total.saturating_sub(1));
+                let end = end.min(total.saturating_sub(1));
+                let slice = data[start as usize..=end as usize].to_vec();
+                return Response::builder()
+                    .status(206)
+                    .header(header::CONTENT_LENGTH, slice.len().to_string())
+                    .header(
+                        header::CONTENT_RANGE,
+                        format!("bytes {start}-{end}/{total}"),
+                    )
+                    .header(header::ETAG, etag)
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .body(Body::from(slice))
+                    .unwrap();
+            }
+            Response::builder()
+                .status(200)
+                .header(header::CONTENT_LENGTH, total.to_string())
+                .header(header::ETAG, etag)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .body(Body::from(data.as_ref().clone()))
+                .unwrap()
+        }
+
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route("/file", get(handler)).with_state((
+            Arc::new(data),
+            current_etag,
+            seen.clone(),
+        ));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}/file"), seen)
+    }
+
+    /// Her Range isteğine **yanlış** Content-Range (0-999) dönen sunucu.
+    async fn spawn_wrong_range_server(data: Vec<u8>) -> (String, Arc<AtomicU64>) {
+        async fn handler(
+            State((data, hits)): State<(Arc<Vec<u8>>, Arc<AtomicU64>)>,
+            headers: HeaderMap,
+        ) -> Response {
+            hits.fetch_add(1, Ordering::SeqCst);
+            let total = data.len() as u64;
+            if headers.contains_key(header::RANGE) {
+                let slice = data[..1000.min(data.len())].to_vec();
+                return Response::builder()
+                    .status(206)
+                    .header(header::CONTENT_LENGTH, slice.len().to_string())
+                    .header(
+                        header::CONTENT_RANGE,
+                        format!("bytes 0-{}/{total}", slice.len() - 1),
+                    )
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .body(Body::from(slice))
+                    .unwrap();
+            }
+            Response::builder()
+                .status(200)
+                .header(header::CONTENT_LENGTH, total.to_string())
+                .body(Body::from(data.as_ref().clone()))
+                .unwrap()
+        }
+
+        let hits = Arc::new(AtomicU64::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route("/file", get(handler))
+            .with_state((Arc::new(data), hits.clone()));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}/file"), hits)
+    }
+
+    #[test]
+    fn guclu_etag_ve_icerik_araligi_dogrulanir() {
+        // Güçlü ETag kabul, zayıf/bozuk reddedilir.
+        assert_eq!(strong_etag("\"abc123\"").as_deref(), Some("\"abc123\""));
+        assert_eq!(strong_etag("  \"x\"  ").as_deref(), Some("\"x\""));
+        for kotu in ["W/\"abc\"", "w/\"abc\"", "", "abc", "\"acik", "\"a\"b\""] {
+            assert_eq!(strong_etag(kotu), None, "reddedilmeli: {kotu:?}");
+        }
+        // Content-Range ayrıştırma.
+        assert_eq!(
+            parse_content_range_full("bytes 100-199/200"),
+            Some((100, 199, Some(200)))
+        );
+        assert_eq!(
+            parse_content_range_full("bytes 100-199/*"),
+            Some((100, 199, None))
+        );
+        for kotu in ["bytes 199-100/200", "sacma", "bytes 100/200", "items 0-1/2"] {
+            assert_eq!(parse_content_range_full(kotu), None, "bozuk: {kotu:?}");
+        }
+        // Doğrulama: doğru aralık geçer; başlangıç/bitiş/total uyumsuzluğu,
+        // eksik ve bozuk başlık kalıcı hatadır.
+        assert!(
+            validate_partial_range(Some("bytes 100-199/200"), 100, Some(199), Some(200)).is_ok()
+        );
+        assert!(validate_partial_range(Some("bytes 100-199/*"), 100, Some(199), Some(200)).is_ok());
+        assert!(validate_partial_range(Some("bytes 100-999/*"), 100, None, None).is_ok());
+        for (hdr, start, end, total) in [
+            (Some("bytes 0-99/200"), 100, Some(199), Some(200)),
+            (Some("bytes 100-150/200"), 100, Some(199), Some(200)),
+            (Some("bytes 100-199/300"), 100, Some(199), Some(200)),
+            (Some("bytes 100-200/200"), 100, Some(200), Some(200)),
+            (None, 100, Some(199), Some(200)),
+            (Some("bozuk"), 100, Some(199), Some(200)),
+        ] {
+            let err = validate_partial_range(hdr, start, end, total).unwrap_err();
+            assert!(
+                matches!(err, HttpError::SourceChanged(_)),
+                "kalıcı hata olmalı: {hdr:?} -> {err:?}"
+            );
+            assert!(err.retry_after().is_none(), "yeniden denenmemeli");
+            assert!(err.to_string().contains("kaynak değişti"), "{err}");
+        }
+    }
+
+    /// (a) A4: disk kayıttan büyükse devam, kaydın değil **diskin** ofsetinden.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disk_kayittan_buyukse_devam_disk_ofsetinden() {
+        let data = test_data(20_000);
+        let (url, seen) = spawn_capture_server(data.clone()).await;
+        let client = build_client();
+        let dir = tempfile::tempdir().unwrap();
+        let parts = dir.path().join("parts");
+        tokio::fs::create_dir_all(&parts).await.unwrap();
+        // Kayıt 100 bayt diyor ama diskte önceki denemeden 5000 bayt var:
+        // kırpılmamalı, Range oradan başlamalı.
+        tokio::fs::write(parts.join("0.part"), &data[..5000])
+            .await
+            .unwrap();
+        let segments = vec![Segment {
+            index: 0,
+            start: 0,
+            end: Some(19_999),
+            done: 100,
+        }];
+        let cancel = CancelToken::new();
+        let limiter = RateLimiter::new(0);
+        let progress = vec![AtomicU64::new(0)];
+        download_segments(DownloadRequest {
+            expected_total: None,
+            client: &client,
+            url: &url,
+            headers: RequestHeaders::default(),
+            segments: &segments,
+            parts_dir: &parts,
+            cancel: &cancel,
+            progress: &progress,
+            limiter: &limiter,
+            on_retry: None,
+            etag: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            seen_values(&seen, "range"),
+            vec!["bytes=5000-19999".to_string()],
+            "devam isteği disk ofsetinden başlamalı: {:?}",
+            seen.lock().unwrap().clone()
+        );
+        assert_eq!(std::fs::read(parts.join("0.part")).unwrap(), data);
+    }
+
+    /// (b) A5: yanlış Content-Range ile indirme kalıcı hatayla biter,
+    /// yanlış gövde parça dosyasına yazılmaz, tekrar denenmez.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn yanlis_content_range_kalici_hata_ve_yazilmaz() {
+        let data = test_data(20_000);
+        let (url, hits) = spawn_wrong_range_server(data).await;
+        let client = build_client();
+        let dir = tempfile::tempdir().unwrap();
+        let parts = dir.path().join("parts");
+        let segments = vec![Segment {
+            index: 0,
+            start: 1000,
+            end: Some(1999),
+            done: 0,
+        }];
+        let cancel = CancelToken::new();
+        let limiter = RateLimiter::new(0);
+        let progress = vec![AtomicU64::new(0)];
+        let err = download_segments(DownloadRequest {
+            expected_total: None,
+            client: &client,
+            url: &url,
+            headers: RequestHeaders::default(),
+            segments: &segments,
+            parts_dir: &parts,
+            cancel: &cancel,
+            progress: &progress,
+            limiter: &limiter,
+            on_retry: None,
+            etag: None,
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, HttpError::SourceChanged(_)),
+            "kalıcı kaynak-değişti hatası olmalı: {err:?}"
+        );
+        assert!(err.to_string().contains("kaynak değişti"), "{err}");
+        assert!(err.retry_after().is_none(), "tekrar denenmemeli");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "yalnız bir istek");
+        let part = std::fs::read(parts.join("0.part")).unwrap_or_default();
+        assert!(
+            part.is_empty(),
+            "yanlış aralık yazılmamalı: {} bayt",
+            part.len()
+        );
+    }
+
+    /// (c1) Probe güçlü ETag'i saklar; segment isteği If-Range gönderir.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn etag_probe_saklanir_ve_if_range_gonderilir() {
+        let data = test_data(20_000);
+        let (url, seen) = spawn_etag_server(data.clone(), "\"v1\"").await;
+        let client = build_client();
+        let probe = probe(&client, &url).await.unwrap();
+        assert_eq!(probe.etag.as_deref(), Some("\"v1\""));
+
+        let dir = tempfile::tempdir().unwrap();
+        let parts = dir.path().join("parts");
+        let segments = vec![Segment {
+            index: 0,
+            start: 0,
+            end: Some(19_999),
+            done: 0,
+        }];
+        let cancel = CancelToken::new();
+        let limiter = RateLimiter::new(0);
+        let progress = vec![AtomicU64::new(0)];
+        download_segments(DownloadRequest {
+            expected_total: None,
+            client: &client,
+            url: &url,
+            headers: RequestHeaders::default(),
+            segments: &segments,
+            parts_dir: &parts,
+            cancel: &cancel,
+            progress: &progress,
+            limiter: &limiter,
+            on_retry: None,
+            etag: probe.etag.as_deref(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(parts.join("0.part")).unwrap(), data);
+        assert!(
+            seen_values(&seen, "if-range").iter().any(|v| v == "\"v1\""),
+            "If-Range gönderilmeli: {:?}",
+            seen.lock().unwrap().clone()
+        );
+    }
+
+    /// (c2) ETag değişmişse sunucu 200 döner: gövde birleştirilmez,
+    /// kalıcı "kaynak değişti" hatası.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn etag_degismisse_200_kaynak_degisti_hatasi() {
+        let eski = test_data(20_000);
+        let yeni = vec![9u8; 20_000];
+        let (url, _) = spawn_etag_server(yeni, "\"v2\"").await;
+        let client = build_client();
+        let dir = tempfile::tempdir().unwrap();
+        let parts = dir.path().join("parts");
+        tokio::fs::create_dir_all(&parts).await.unwrap();
+        // Önceki sürümden 5000 bayt diskte; kayıt da saklanan ETag "v1".
+        tokio::fs::write(parts.join("0.part"), &eski[..5000])
+            .await
+            .unwrap();
+        let segments = vec![Segment {
+            index: 0,
+            start: 0,
+            end: Some(19_999),
+            done: 5000,
+        }];
+        let cancel = CancelToken::new();
+        let limiter = RateLimiter::new(0);
+        let progress = vec![AtomicU64::new(5000)];
+        let err = download_segments(DownloadRequest {
+            expected_total: None,
+            client: &client,
+            url: &url,
+            headers: RequestHeaders::default(),
+            segments: &segments,
+            parts_dir: &parts,
+            cancel: &cancel,
+            progress: &progress,
+            limiter: &limiter,
+            on_retry: None,
+            etag: Some("\"v1\""),
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, HttpError::SourceChanged(_)),
+            "kalıcı hata olmalı: {err:?}"
+        );
+        assert!(err.to_string().contains("kaynak değişti"), "{err}");
+        assert!(err.retry_after().is_none());
+        // Yeni gövde eski parçanın üstüne/arkasına eklenmemeli.
+        assert_eq!(
+            std::fs::read(parts.join("0.part")).unwrap(),
+            eski[..5000].to_vec(),
+            "parça olduğu gibi kalmalı (sessiz birleştirme yok)"
+        );
+    }
+
+    /// Zayıf ETag probe'da saklanmaz (If-Range ile kullanılamaz).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn zayif_etag_probe_da_saklanmaz() {
+        let data = test_data(5_000);
+        let (url, _) = spawn_etag_server(data, "W/\"zayif\"").await;
+        let client = build_client();
+        let probe = probe(&client, &url).await.unwrap();
+        assert_eq!(probe.etag, None, "zayıf ETag saklanmamalı");
     }
 
     #[tokio::test]

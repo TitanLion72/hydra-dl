@@ -255,6 +255,13 @@ pub struct Download {
     /// proxy yok, `Some(v)` = o proxy. Diskte kalıcı, API çıkışına çıkmaz.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_url: Option<String>,
+    /// Probe'dan saklanan **güçlü** ETag (`"..."`); zayıf (`W/`) ETag
+    /// saklanmaz. Devam segment isteklerinde `If-Range` olarak gönderilir:
+    /// kaynak indirme sırasında değiştiyse sunucu 200 döner ve sessiz
+    /// birleştirme yerine kalıcı "kaynak değişti" hatası verilir.
+    /// Eski kayıtlarda alan yoktur → `None` (davranış değişmez).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
 }
 
 impl Download {
@@ -632,6 +639,7 @@ mod tests {
             not_before: None,
             extra_headers: None,
             proxy_url: None,
+            etag: None,
         };
         assert!((d.fraction() - 0.4).abs() < 1e-9);
         assert_eq!(d.eta_secs(), Some(6));
@@ -670,6 +678,7 @@ mod tests {
             not_before: None,
             extra_headers: None,
             proxy_url: None,
+            etag: None,
         }
     }
 
@@ -736,6 +745,23 @@ mod tests {
         assert_eq!(yuklenen.not_before, None);
         assert_eq!(yuklenen.extra_headers, None);
         assert_eq!(yuklenen.proxy_url, None);
+    }
+
+    #[test]
+    fn etag_alani_eski_kayitla_uyumlu() {
+        // Yeni kayıt: güçlü ETag diskte kalıcı olarak gidip gelir.
+        let mut d = ornek_indirme(None);
+        d.etag = Some("\"abc123\"".into());
+        let disk = serde_json::to_string(&d).unwrap();
+        assert!(disk.contains("\"etag\":\"\\\"abc123\\\"\""), "{disk}");
+        let yuklenen: Download = serde_json::from_str(&disk).unwrap();
+        assert_eq!(yuklenen.etag.as_deref(), Some("\"abc123\""));
+
+        // Eski kayıt: etag alanı hiç yok → varsayılan None, yükleme aynen.
+        let eski = disk.replace(",\"etag\":\"\\\"abc123\\\"\"", "");
+        assert!(!eski.contains("etag"), "alan kalmamali: {eski}");
+        let yuklenen: Download = serde_json::from_str(&eski).unwrap();
+        assert_eq!(yuklenen.etag, None);
     }
 
     #[test]
