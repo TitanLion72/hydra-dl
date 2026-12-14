@@ -182,6 +182,9 @@ export const EN = {
   "Genel = küresel ayar · Yok = bu indirmede proxy kapalı.":
     "Global = global setting · None = proxy off for this download.",
   "Ek başlıklar (her satır: Ad: değer)": "Extra headers (one per line: Name: value)",
+  "Seçenekleri koru": "Keep these options",
+  "sonraki indirmelerde de bu değerler kullanılsın":
+    "use these values for later downloads too",
   "En fazla 32 ek başlık gönderilebilir": "At most 32 extra headers can be sent",
   "Ek başlık satırı %1 geçersiz: Ad: değer biçimi gerekli":
     "Extra header line %1 is invalid: Name: value format required",

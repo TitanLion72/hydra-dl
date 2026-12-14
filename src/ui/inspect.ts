@@ -26,6 +26,12 @@ export interface InspectDeps {
    * açıkken çubukta geçersiz başlık yazmak sessizce yutulmaz.
    */
   getOptions?(): AddOptionsResult | undefined;
+  /**
+   * `api.add` başarılı olduktan sonra çağrılır (U6): ekleme çubuğundaki
+   * indirme-başı seçenekler "Seçenekleri koru" kapalıysa sıfırlanır.
+   * Hata yolunda çağrılmaz — kullanıcı düzeltip tekrar deneyebilir.
+   */
+  onAdded?(): void;
 }
 
 let deps: InspectDeps | null = null;
@@ -334,6 +340,7 @@ export function initInspect(d: InspectDeps) {
       });
       toast(files ? tt`${files.length} dosya indirilecek` : t("Kuyruğa eklendi"), "success");
       closeProbe();
+      deps?.onAdded?.();
       deps?.clearUrl();
     } catch (err) {
       toast(String(err), "error");

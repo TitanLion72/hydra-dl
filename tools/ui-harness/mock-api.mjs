@@ -380,6 +380,9 @@ export const api = {
   add: async (args) => {
     calls.add.push({ ...args });
     await wait();
+    // Senaryo parametresi: `window.__hydraMock.addError = true` başarısız
+    // eklemeyi taklit eder (U6: hata yolunda seçenekler korunmalı).
+    if (window.__hydraMock?.addError) throw new Error("mock ekleme hatası");
     return { ...DOWNLOADS[0], id: `dl-added-${calls.add.length}`, url: args.url };
   },
   listTorrentFiles: async (source) => {

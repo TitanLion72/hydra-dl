@@ -939,6 +939,14 @@ export async function check() {
       beforeOptEmpty,
       { timeout: 10_000 },
     );
+    // Mock çağrıyı senkron kaydeder ama geç çözer (60ms); başarı sonrası
+    // sıfırlama (U6) o çözümde olur. Sonraki doldurma yarışmasın diye
+    // `busy` kalkana kadar bekle.
+    await page.waitForFunction(
+      () => !document.querySelector("#add-btn")?.classList.contains("busy"),
+      null,
+      { timeout: 10_000 },
+    );
     const emptySent = await page.evaluate(() => window.__hydraCalls.add.at(-1));
     check(
       optKeys.every((key) => !(key in emptySent)),
@@ -967,6 +975,11 @@ export async function check() {
       beforeOpt,
       { timeout: 10_000 },
     );
+    await page.waitForFunction(
+      () => !document.querySelector("#add-btn")?.classList.contains("busy"),
+      null,
+      { timeout: 10_000 },
+    );
     const optSent = await page.evaluate(() => window.__hydraCalls.add.at(-1));
     const expectedNotBefore = await page.evaluate(() => new Date("2026-12-20T02:00").toISOString());
     check(optSent.speedLimitKbps === 512, `hiz limiti yukte (${optSent.speedLimitKbps})`);
@@ -987,14 +1000,45 @@ export async function check() {
     );
     await shot("02c-add-options.png");
 
-    // (c) Gecersiz baslik satiri: popover kapanip acilinca degerler korunur;
-    // bozuk satir `api.add` cagirmaz, hata toast'ta gorunur.
+    // (c) Gecersiz baslik satiri: basarili Ekle (a) sonrasi alanlar U6 ile
+    // sifirlanmistir; yeniden doldurulur, bozuk satir `api.add` cagirmaz,
+    // hata toast'ta gorunur ve degerler korunur (basarisiz yol sifirlamaz).
     await page.click("#options-btn");
     await page.waitForSelector("#options-pop:not([hidden])", { timeout: 5_000 });
     check(
-      (await page.locator("#opt-speed").inputValue()) === "512",
-      "popover kapanip acilinca secenek degerleri korunuyor",
+      (await page.locator("#opt-speed").inputValue()) === "",
+      "U6: basarili Ekle sonrasi hiz sifirlandi",
     );
+    check(
+      (await page.locator("#opt-connections").inputValue()) === "",
+      "U6: basarili Ekle sonrasi baglanti sifirlandi",
+    );
+    check(
+      !(await page.locator("#opt-start-paused").isChecked()),
+      "U6: basarili Ekle sonrasi duraklatma sifirlandi",
+    );
+    check(
+      (await page.locator("#opt-not-before").inputValue()) === "",
+      "U6: basarili Ekle sonrasi baslama zamani sifirlandi",
+    );
+    check(
+      (await page.locator("#opt-proxy-mode").inputValue()) === "global",
+      "U6: basarili Ekle sonrasi proxy modu sifirlandi",
+    );
+    check(
+      (await page.locator("#opt-proxy").inputValue()) === "",
+      "U6: basarili Ekle sonrasi proxy metni sifirlandi",
+    );
+    check(
+      (await page.locator("#opt-headers").inputValue()) === "",
+      "U6: basarili Ekle sonrasi basliklar sifirlandi",
+    );
+    await page.fill("#opt-speed", "512");
+    await page.fill("#opt-connections", "4");
+    await page.locator("label.switch:has(#opt-start-paused)").click();
+    await page.fill("#opt-not-before", "2026-12-20T02:00");
+    await page.selectOption("#opt-proxy-mode", "custom");
+    await page.fill("#opt-proxy", "http://127.0.0.1:8080");
     await page.fill("#opt-headers", "Basliksiz satir");
     await page.click("body", { position: { x: 5, y: 300 } });
     const beforeBadHeader = await page.evaluate(() => window.__hydraCalls.add.length);
@@ -1059,8 +1103,153 @@ export async function check() {
     await page.fill("#opt-not-before", "");
     await page.selectOption("#opt-proxy-mode", "global");
     await page.fill("#opt-headers", "");
+    if (await page.locator("#opt-keep").isChecked()) {
+      await page.locator("label.switch:has(#opt-keep)").click();
+    }
     await page.click("body", { position: { x: 5, y: 300 } });
     ok("indirme-basi secenek senaryolari temizlendi");
+
+    // --- 4e. U6: basarili indirme sonrasi sifirlama / "koru" / hata yolu ----
+    const readOptFields = () =>
+      page.evaluate(() => ({
+        speed: document.querySelector("#opt-speed")?.value ?? "",
+        connections: document.querySelector("#opt-connections")?.value ?? "",
+        startPaused: document.querySelector("#opt-start-paused")?.checked ?? false,
+        notBefore: document.querySelector("#opt-not-before")?.value ?? "",
+        proxyMode: document.querySelector("#opt-proxy-mode")?.value ?? "",
+        proxy: document.querySelector("#opt-proxy")?.value ?? "",
+        headers: document.querySelector("#opt-headers")?.value ?? "",
+        keep: document.querySelector("#opt-keep")?.checked ?? false,
+        kind: document.querySelector("#kind-select")?.value ?? "",
+      }));
+    const openOptionsPop = async () => {
+      await page.click("#options-btn");
+      await page.waitForSelector("#options-pop:not([hidden])", { timeout: 5_000 });
+    };
+    const closeOptionsPop = async () => {
+      await page.click("body", { position: { x: 5, y: 300 } });
+      await page.waitForSelector("#options-pop", { state: "hidden", timeout: 5_000 });
+    };
+
+    // (a) Secenekli basarili dogrudan Ekle: yuk secenekleri icerir, alanlar
+    // sifirlanir; tur (kind) kalici oldugu icin korunur.
+    await openOptionsPop();
+    check(!(await page.locator("#opt-keep").isChecked()), "U6(a): 'Seçenekleri koru' varsayilan kapali");
+    await page.fill("#opt-speed", "777");
+    await page.fill("#opt-connections", "3");
+    await page.locator("label.switch:has(#opt-start-paused)").click();
+    await page.fill("#opt-not-before", "2026-12-20T02:00");
+    await page.selectOption("#opt-proxy-mode", "none");
+    await page.fill("#opt-headers", "X-A5: 1");
+    await page.selectOption("#kind-select", "file");
+    await closeOptionsPop();
+    const beforeA5Reset = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.fill("#url-input", "https://ornek.test/a5-reset.zip");
+    await page.click("#add-btn");
+    await page.waitForFunction((b) => window.__hydraCalls.add.length > b, beforeA5Reset, { timeout: 10_000 });
+    const a5Sent = await page.evaluate(() => window.__hydraCalls.add.at(-1));
+    check(a5Sent.speedLimitKbps === 777, `U6(a): hiz yukteydi (${a5Sent.speedLimitKbps})`);
+    check(a5Sent.headers?.["X-A5"] === "1", `U6(a): basliklar yukteydi (${JSON.stringify(a5Sent.headers)})`);
+    check(a5Sent.proxyUrl === "", "U6(a): proxy yok modu yukteydi");
+    await page.waitForTimeout(200);
+    await openOptionsPop();
+    const afterReset = await readOptFields();
+    check(
+      afterReset.speed === "" && afterReset.connections === "" && !afterReset.startPaused &&
+        afterReset.notBefore === "" && afterReset.proxyMode === "global" && afterReset.proxy === "" &&
+        afterReset.headers === "" && !afterReset.keep,
+      `U6(a): basarili Ekle sonrasi tum alanlar sifirlandi (${JSON.stringify(afterReset)})`,
+    );
+    check(afterReset.kind === "file", "U6(a): tur secimi sifirlanmadi (kalici)");
+    await page.selectOption("#kind-select", "auto");
+    await closeOptionsPop();
+
+    // (b) "Seçenekleri koru" acikken basarili Ekle: alanlar kalir.
+    await openOptionsPop();
+    await page.fill("#opt-speed", "888");
+    await page.fill("#opt-headers", "X-Koru: evet");
+    await page.locator("label.switch:has(#opt-keep)").click();
+    check(await page.locator("#opt-keep").isChecked(), "U6(b): koru kutusu isaretlendi");
+    await closeOptionsPop();
+    const beforeA5Keep = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.fill("#url-input", "https://ornek.test/a5-keep.zip");
+    await page.click("#add-btn");
+    await page.waitForFunction((b) => window.__hydraCalls.add.length > b, beforeA5Keep, { timeout: 10_000 });
+    const keepSent = await page.evaluate(() => window.__hydraCalls.add.at(-1));
+    check(keepSent.speedLimitKbps === 888, `U6(b): hiz yukteydi (${keepSent.speedLimitKbps})`);
+    await page.waitForTimeout(200);
+    await openOptionsPop();
+    const afterKeep = await readOptFields();
+    check(
+      afterKeep.speed === "888" && afterKeep.headers === "X-Koru: evet" && afterKeep.keep,
+      `U6(b): koru acikken alanlar kaldi (${JSON.stringify(afterKeep)})`,
+    );
+    await page.locator("label.switch:has(#opt-keep)").click();
+    await page.fill("#opt-speed", "");
+    await page.fill("#opt-headers", "");
+    await closeOptionsPop();
+
+    // (c) Basarisiz add: alanlar + URL korunur (duzeltip tekrar deneme yolu).
+    await openOptionsPop();
+    await page.fill("#opt-speed", "999");
+    await page.fill("#opt-headers", "X-Hata: kal");
+    await closeOptionsPop();
+    await page.evaluate(() => {
+      window.__hydraMock.addError = true;
+    });
+    const beforeA5Fail = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.fill("#url-input", "https://ornek.test/a5-fail.zip");
+    await page.click("#add-btn");
+    await page.waitForFunction((b) => window.__hydraCalls.add.length > b, beforeA5Fail, { timeout: 10_000 });
+    await page.waitForFunction(
+      () => [...document.querySelectorAll("#toasts > *")].some((el) => (el.textContent ?? "").includes("mock ekleme hatası")),
+      null,
+      { timeout: 10_000 },
+    );
+    await page.evaluate(() => {
+      window.__hydraMock.addError = false;
+    });
+    check(
+      (await page.locator("#url-input").inputValue()) === "https://ornek.test/a5-fail.zip",
+      "U6(c): basarisiz add URL'yi de korudu",
+    );
+    await openOptionsPop();
+    const afterFail = await readOptFields();
+    check(
+      afterFail.speed === "999" && afterFail.headers === "X-Hata: kal",
+      `U6(c): basarisiz add alanlari korudu (${JSON.stringify(afterFail)})`,
+    );
+    await page.fill("#opt-speed", "");
+    await page.fill("#opt-headers", "");
+    await closeOptionsPop();
+    await page.fill("#url-input", "");
+
+    // (d) Incele yoluyla basarili indirme: alanlar sifirlanir.
+    await openOptionsPop();
+    await page.fill("#opt-speed", "555");
+    await page.fill("#opt-connections", "2");
+    await page.fill("#opt-headers", "X-Incele: 1");
+    await closeOptionsPop();
+    await page.fill("#url-input", PROBE_URL);
+    await page.click("#probe-btn");
+    await page.waitForSelector("#probe-sheet:not([hidden])", { timeout: 20_000 });
+    await page.waitForSelector("#probe-formats .format-row", { timeout: 20_000 });
+    const beforeA5Inspect = await page.evaluate(() => window.__hydraCalls.add.length);
+    await page.click("#probe-download");
+    await page.waitForFunction((b) => window.__hydraCalls.add.length > b, beforeA5Inspect, { timeout: 10_000 });
+    const inspectA5Sent = await page.evaluate(() => window.__hydraCalls.add.at(-1));
+    check(inspectA5Sent.speedLimitKbps === 555, `U6(d): hiz incele yukundeydi (${inspectA5Sent.speedLimitKbps})`);
+    check(inspectA5Sent.headers?.["X-Incele"] === "1", `U6(d): basliklar incele yukundeydi (${JSON.stringify(inspectA5Sent.headers)})`);
+    await page.waitForSelector("#probe-sheet", { state: "hidden", timeout: 10_000 });
+    await page.waitForTimeout(200);
+    await openOptionsPop();
+    const afterInspect = await readOptFields();
+    check(
+      afterInspect.speed === "" && afterInspect.connections === "" && afterInspect.headers === "",
+      `U6(d): incele basarisi sonrasi alanlar sifirlandi (${JSON.stringify(afterInspect)})`,
+    );
+    await closeOptionsPop();
+    ok("U6 senaryolari (a)-(d) tamam");
 
     // --- 5. Ayarlar --------------------------------------------------------
     await page.click("#settings-btn");
@@ -1218,6 +1407,41 @@ export async function check() {
     check(saved.torrentEnabled === expected.torrentEnabled, "kaydetme torrent ayarini korudu");
     await page.waitForSelector("#settings-drawer", { state: "hidden", timeout: 10_000 });
     ok("ayarlar kaydedildikten sonra cekmece kapandi");
+
+    // --- G10: pano izleme ayarı anında etkili (aç/kapa, oturum içinde) -----
+    // Yukarıdaki kayıt pano izlemeyi açtı; sayfa yenilenmeden izleyici
+    // başlamalı. `navigator.clipboard.readText` sayacıyla kanıtlanır:
+    // açıkken okuma sürer, kapatıp kaydedince interval durur.
+    await page.evaluate(() => {
+      const url = document.querySelector("#url-input");
+      if (url instanceof HTMLInputElement) url.value = "";
+      document.activeElement?.blur?.();
+      window.__clipReads = 0;
+      navigator.clipboard.readText = async () => {
+        window.__clipReads += 1;
+        return "";
+      };
+    });
+    await page.waitForFunction(() => window.__clipReads > 0, null, { timeout: 8_000 });
+    check(true, "G10: pano izleme kaydedince aninda basladi (readText sayaci artti, yenilemesiz)");
+
+    const savesBeforeOff = await page.evaluate(() => window.__hydraCalls.saveSettings.length);
+    await page.click("#settings-btn");
+    await page.waitForSelector("#settings-drawer:not([hidden])", { timeout: 10_000 });
+    // GET tazelemesi otursun (mock varsayılanı: pano izleme kapalı) — formu
+    // olduğu gibi kaydetmek tercihi kapatır.
+    await page.waitForTimeout(700);
+    await page.click("#save-settings");
+    await page.waitForFunction((b) => window.__hydraCalls.saveSettings.length > b, savesBeforeOff, { timeout: 10_000 });
+    const savedOff = await page.evaluate(() => window.__hydraCalls.saveSettings.at(-1));
+    check(savedOff.clipboardWatch === false, "G10: ikinci kaydetme pano izlemeyi kapali gonderdi");
+    await page.waitForSelector("#settings-drawer", { state: "hidden", timeout: 10_000 });
+    const readsAtOff = await page.evaluate(() => window.__clipReads);
+    await page.waitForTimeout(3400);
+    check(
+      (await page.evaluate(() => window.__clipReads)) === readsAtOff,
+      `G10: kapatinca pano okumasi durdu (${readsAtOff} okuma sabit, iki interval gecti)`,
+    );
 
     // Test bildirimi dugmesi api.notifyTest cagirmali.
     await page.click("#settings-btn");

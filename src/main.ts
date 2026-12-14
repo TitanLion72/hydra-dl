@@ -23,9 +23,15 @@ import { openDetail, refreshDetail } from "./ui/detail";
 import { initInspect, openProbe } from "./ui/inspect";
 import { initBulk } from "./ui/bulk";
 import { initToolbar, render, visibleDownloads } from "./ui/toolbar";
-import { initAddBar, paintTargetDir, pickTargetDir, tryGetAddOptions } from "./ui/addbar";
+import {
+  initAddBar,
+  paintTargetDir,
+  pickTargetDir,
+  resetAddOptionsIfNotKept,
+  tryGetAddOptions,
+} from "./ui/addbar";
 import { updateCapture } from "./ui/capture";
-import { startClipboardWatch } from "./ui/clipboard";
+import { setClipboardWatchEnabled } from "./ui/clipboard";
 import { updateHooks } from "./ui/updatestrip";
 import { initShortcuts } from "./ui/shortcuts";
 import {
@@ -87,6 +93,7 @@ initInspect({
   },
   pickDir: () => pickTargetDir(),
   getOptions: () => tryGetAddOptions(),
+  onAdded: () => resetAddOptionsIfNotKept(),
 });
 
 async function probeAndOpen() {
@@ -246,6 +253,7 @@ initSettings({
   setFooterInfo: (text) => {
     footerInfo.textContent = text;
   },
+  applyClipboardWatch: (enabled) => setClipboardWatchEnabled(enabled),
 });
 
 
@@ -294,7 +302,7 @@ async function bootstrap() {
     );
   }
   reportPendingFailure(updateHooks);
-  startClipboardWatch(settings?.clipboardWatch === true);
+  setClipboardWatchEnabled(settings?.clipboardWatch === true);
   urlInput.focus();
 
   if ("isTauri" in window) {

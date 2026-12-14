@@ -30,6 +30,8 @@ export interface SettingsDeps {
   updateCapture(info: AppInfo | null): void;
   applyLanguage(language: string): void;
   setFooterInfo(text: string): void;
+  /** Pano izleme tercihi kayıt/içe aktarma sonrası anında uygulanır (G10). */
+  applyClipboardWatch?(enabled: boolean): void;
 }
 
 let deps: SettingsDeps | null = null;
@@ -263,6 +265,7 @@ async function saveSettings() {
   try {
     const saved = await api.saveSettings(next);
     deps.setSettings(saved);
+    deps.applyClipboardWatch?.(Boolean(saved.clipboardWatch));
     // Dil değiştiyse arayüzü hemen uygula (yeniden başlatma gerekmesin).
     deps.applyLanguage(saved.language);
     await deps.loadInfo();
@@ -572,6 +575,7 @@ export function initSettings(d: SettingsDeps) {
       const report = await api.importSettingsFrom(chosen);
       // Uygulanan ayarları forma yansıt ve bilgi durumunu tazele.
       deps.setSettings(report.settings);
+      deps.applyClipboardWatch?.(Boolean(report.settings.clipboardWatch));
       await deps.loadInfo();
       bindSettingsForm(report.settings, deps.getInfo());
 

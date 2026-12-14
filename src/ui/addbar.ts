@@ -35,6 +35,7 @@ const optNotBefore = $<HTMLInputElement>("#opt-not-before");
 const optProxyMode = $<HTMLSelectElement>("#opt-proxy-mode");
 const optProxy = $<HTMLInputElement>("#opt-proxy");
 const optHeaders = $<HTMLTextAreaElement>("#opt-headers");
+const optKeep = $<HTMLInputElement>("#opt-keep");
 
 /** Ek başlık satırlarının üst sınırı (backend de 32 üstünü reddeder). */
 export const MAX_HEADER_LINES = 32;
@@ -151,6 +152,29 @@ export function tryGetAddOptions(): AddOptionsResult {
 export function getAddOptions(): AddOptionsInput | undefined {
   const result = tryGetAddOptions();
   return result.error ? undefined : result.options;
+}
+
+/**
+ * İndirme-başı seçeneklerin tamamını sıfırlar (U6): hız, bağlantı, duraklat,
+ * zaman, proxy seçimi+metni ve başlıklar. Tür + oturum klasörü bilinçli
+ * kalıcıdır — dokunulmaz. "Seçenekleri koru" kutusunun kendisi meta
+ * tercihtir, sıfırlamada kalır.
+ */
+export function resetAddOptions() {
+  optSpeed.value = "";
+  optConnections.value = "";
+  optStartPaused.checked = false;
+  optNotBefore.value = "";
+  optProxyMode.value = "global";
+  optProxy.value = "";
+  optProxy.disabled = true;
+  optHeaders.value = "";
+  paintTargetDir();
+}
+
+/** "Seçenekleri koru" işaretli değilse sıfırlar; işaretliyse değerler kalır. */
+export function resetAddOptionsIfNotKept() {
+  if (!optKeep.checked) resetAddOptions();
 }
 
 /** Seçilen klasörü gösterir; seçim yoksa varsayılan indirme klasörü yazılır. */
@@ -276,6 +300,9 @@ async function addFromForm() {
       dir: deps.getSessionDir() ?? undefined,
       ...(optResult.options ?? {}),
     });
+    // Başarı sonrası seçenekler sıfırlanır (U6); hata yolunda kullanıcı
+    // düzeltip tekrar denesin diye değerler korunur.
+    resetAddOptionsIfNotKept();
     urlInput.value = "";
     toast("Kuyruğa eklendi", "success");
   } catch (err) {
