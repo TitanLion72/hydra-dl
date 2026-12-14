@@ -260,6 +260,33 @@
       <section id="view-settings" class="view" hidden aria-labelledby="viewSettingsTitle">
         <h1 id="viewSettingsTitle" class="view-title">Ayarlar</h1>
 
+        <!-- Cihaz bağlantı anahtarı: settingsForm dışında tutulur; ayarlar
+             yüklenemese (401) bile giriş her zaman görünür/kullanılabilir. -->
+        <section class="panel" id="devicePanel">
+          <h2 class="panel-title">Erişim anahtarı</h2>
+          <form id="deviceForm" autocomplete="off">
+            <label class="field">
+              <span class="field-label" for="deviceToken">Erişim anahtarı</span>
+              <input
+                id="deviceToken"
+                class="input"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="boş = token yok"
+              />
+              <span class="field-help">
+                Yalnız bu cihazda saklanır (localStorage). Boş bırakıp kaydedersen bu cihazdaki
+                token silinir.
+              </span>
+            </label>
+            <p id="deviceStatus" class="form-status" role="status" aria-live="polite"></p>
+            <div class="form-actions">
+              <button id="deviceSave" class="btn primary" type="submit">Kaydet</button>
+            </div>
+          </form>
+        </section>
+
         <div id="settingsLoading" class="skeleton-list" aria-hidden="true">
           <div class="card skeleton"><span class="sk-line w60"></span><span class="sk-line w90"></span></div>
           <div class="card skeleton"><span class="sk-line w50"></span><span class="sk-line w70"></span></div>
@@ -419,7 +446,7 @@
           <section class="panel">
             <h2 class="panel-title">Erişim anahtarı</h2>
             <label class="field">
-              <span class="field-label" for="setToken">Token</span>
+              <span class="field-label" for="setToken">Erişim token'ı (boş = token yok)</span>
               <input
                 id="setToken"
                 class="input"
@@ -428,10 +455,7 @@
                 spellcheck="false"
                 placeholder="boş = token yok"
               />
-              <span class="field-help">
-                Yalnız bu cihazda saklanır (localStorage). Boş bırakıp kaydedersen bu cihazdaki
-                token silinir.
-              </span>
+              <span class="field-help">boş = token yok</span>
             </label>
             <p id="settingsStatus" class="form-status" role="status" aria-live="polite"></p>
             <div class="form-actions">

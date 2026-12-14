@@ -84,7 +84,17 @@ async function openSettings(page) {
  *  `statusDelay` ile `/ytdlp` yanıtı geciktirilir (yavaş `--version` taklidi). */
 async function mockApi(
   page,
-  { available, version = "2099.01.01", installError = null, statusDelay = 0 },
+  {
+    available,
+    version = "2099.01.01",
+    installError = null,
+    statusDelay = 0,
+    sseDownloads = null,
+    sseDelayMs = 0,
+    torrentFilesDelayMs = 250,
+    torrentFilesMode = "ok",
+    settingsUnauthorized = false,
+  },
 ) {
   let installed = available;
   const torrentSources = [];
@@ -103,9 +113,19 @@ async function mockApi(
     importCalls,
     savedSettings,
   };
-  await page.route("**/events", (route) =>
-    route.fulfill({ status: 200, contentType: "text/event-stream", body: ": mock\n\n" }),
-  );
+  // Gerçek sunucu gibi adlandırılmış SSE olayı üret (`event: downloads`).
+  // `downloadsBody`, /downloads mock'u çalışınca dolar; SSE ondan önce
+  // gelirse bir kez daha beklenip aynı gövdeyle yanıtlanır (aşağıda).
+  let downloadsBody = "[]";
+  await page.route("**/events", async (route) => {
+    if (sseDelayMs) await new Promise((resolve) => setTimeout(resolve, sseDelayMs));
+    const payload = sseDownloads ? JSON.stringify(sseDownloads) : downloadsBody;
+    await route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: `event: downloads\ndata: ${payload}\n\n`,
+    });
+  });
   await page.route("**/health", (route) =>
     route.fulfill({
       ...JSON_OK,
@@ -117,10 +137,8 @@ async function mockApi(
       }),
     }),
   );
-  await page.route("**/downloads", (route) =>
-    route.fulfill({
-      ...JSON_OK,
-      body: JSON.stringify([
+  await page.route("**/downloads", (route) => {
+    downloadsBody = JSON.stringify([
         {
           id: "dl-retry-1",
           url: "https://yavas.example.com/arsiv.iso",
@@ -170,9 +188,9 @@ async function mockApi(
           swarm: null,
           source: "extension",
         },
-      ]),
-    }),
-  );
+    ]);
+    return route.fulfill({ ...JSON_OK, body: downloadsBody });
+  });
   await page.route("**/probe", (route) =>
     route.fulfill({
       ...JSON_OK,
@@ -221,8 +239,23 @@ async function mockApi(
     });
   });
   await page.route("**/torrent/files", async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 250)); // metadata taklidi
+    await new Promise((resolve) => setTimeout(resolve, torrentFilesDelayMs)); // metadata taklidi
     const body = JSON.parse(route.request().postData() || "{}");
+    if (!body.files && torrentFilesMode === "error") {
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: false, error: "metadata gelmedi" }),
+      });
+      return;
+    }
+    if (!body.files && torrentFilesMode === "empty") {
+      await route.fulfill({
+        ...JSON_OK,
+        body: JSON.stringify({ name: "arsiv-2026", infoHash: "x", totalBytes: 0, files: [] }),
+      });
+      return;
+    }
     if (body.files) {
       const updated = body.files;
       setTorrentFilesCalls.push({ id: body.id, files: updated });
@@ -245,6 +278,14 @@ async function mockApi(
     });
   });
   await page.route("**/settings", async (route) => {
+    if (settingsUnauthorized && route.request().method() === "GET") {
+      await route.fulfill({
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: false, error: "token gecersiz" }),
+      });
+      return;
+    }
     if (route.request().method() === "PUT") {
       const body = JSON.parse(route.request().postData() || "{}");
       savedSettings.push(body);
@@ -268,7 +309,7 @@ async function mockApi(
         scheduleStart: "",
         scheduleEnd: "",
         proxyUrl: "",
-        webToken: "",
+        webToken: "sunucu-tokeni",
         webTls: false,
         language: "tr",
       }),
@@ -759,6 +800,186 @@ try {
     check(importText.includes("eşzamanlı indirme"), "telefonda alan adı Türkçe etiketle yazıldı");
     check(errors.length === 0, `konsol hatası yok (${errors.join(" | ")})`);
     await page.screenshot({ path: path.join(SHOTS, "hydra-webui-yedekleme.png") });
+    await page.close();
+  }
+
+  // 9) U1: adlandırılmış `downloads` SSE olayı canlı DOM'u günceller.
+  {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await mockApi(page, {
+      available: true,
+      sseDelayMs: 800,
+      sseDownloads: [
+        {
+          id: "dl-canli-1",
+          url: "https://ornek.test/canli-guncelleme.iso",
+          filename: "canli-guncelleme.iso",
+          dir: "C:\\Users\\test\\Downloads",
+          kind: "http",
+          status: "downloading",
+          totalBytes: 104857600,
+          downloadedBytes: 52428800,
+          segments: [],
+          resumable: true,
+          speedBps: 1024,
+          progress: 0.5,
+          error: null,
+          createdAt: Date.now() - 1000,
+          finishedAt: null,
+          connections: 4,
+          referer: null,
+          mime: "application/octet-stream",
+          filePath: null,
+          format: null,
+          swarm: null,
+          source: null,
+        },
+      ],
+    });
+    await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#list .card", { timeout: 15000 });
+    const initialText = (await page.textContent("#list")) ?? "";
+    check(initialText.includes("arsiv.iso"), "SSE öncesi ilk liste HTTP'den geldi");
+    await page.waitForFunction(
+      () => (document.querySelector("#list")?.textContent ?? "").includes("canli-guncelleme.iso"),
+      null,
+      { timeout: 15000 },
+    );
+    check(true, "event: downloads canlı DOM'u güncelledi");
+    check(errors.length === 0, `konsol hatası yok (${errors.join(" | ")})`);
+    await page.close();
+  }
+
+  // 10) U2: torrent listesi yüklenirken İndir kapalı, yüklenince açık.
+  {
+    const page = await browser.newPage();
+    await mockApi(page, { available: true, torrentFilesDelayMs: 3000 });
+    await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    await page.fill("#pasteUrl", TORRENT_URL);
+    await page.press("#pasteUrl", "Enter");
+    await page.waitForSelector("#fileGroup:not([hidden])", { timeout: 20000 });
+    check(await page.locator("#sheetAdd").isDisabled(), "liste yüklenmeden İndir kapalı");
+    const loadingText = (await page.textContent("#fileSummary")) ?? "";
+    check(loadingText.includes("okunuyor"), `yükleniyor açıklaması: ${loadingText.trim()}`);
+    await page.waitForFunction(
+      () => !document.querySelector("#sheetAdd")?.disabled,
+      null,
+      { timeout: 15000 },
+    );
+    check(true, "liste loaded olunca İndir açıldı");
+    await page.close();
+  }
+
+  // 11) U2: liste hatası → açıklama + İndir kapalı; zorla tıklansa da /add gitmez.
+  {
+    const page = await browser.newPage();
+    await mockApi(page, { available: true, torrentFilesMode: "error", torrentFilesDelayMs: 50 });
+    await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    await page.fill("#pasteUrl", TORRENT_URL);
+    await page.press("#pasteUrl", "Enter");
+    await page.waitForFunction(
+      () => (document.querySelector("#fileSummary")?.textContent ?? "").includes("alınamadı"),
+      null,
+      { timeout: 15000 },
+    );
+    check(await page.locator("#sheetAdd").isDisabled(), "liste hatasında İndir kapalı");
+    await page.evaluate(() => {
+      const btn = document.querySelector("#sheetAdd");
+      btn.disabled = false;
+      btn.click();
+    });
+    await page.waitForTimeout(500);
+    check((page.__calls?.addCalls ?? []).length === 0, "hata durumunda /add çağrısı gitmedi (handler koruması)");
+    const toast = (await page.textContent("#toast")).trim();
+    check(/yüklenmeden/.test(toast), `handler uyarısı: ${toast}`);
+    await page.close();
+  }
+
+  // 12) U2: boş liste → açıklama + İndir kapalı.
+  {
+    const page = await browser.newPage();
+    await mockApi(page, { available: true, torrentFilesMode: "empty", torrentFilesDelayMs: 50 });
+    await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    await page.fill("#pasteUrl", TORRENT_URL);
+    await page.press("#pasteUrl", "Enter");
+    await page.waitForFunction(
+      () => (document.querySelector("#fileSummary")?.textContent ?? "").includes("bulunamadı"),
+      null,
+      { timeout: 15000 },
+    );
+    check(await page.locator("#sheetAdd").isDisabled(), "boş listede İndir kapalı");
+    const summary = (await page.textContent("#fileSummary")) ?? "";
+    check(summary.includes("İndir kapalı"), `boş liste açıklaması: ${summary.trim()}`);
+    await page.close();
+  }
+
+  // 13) G1: cihaz anahtarı sunucu `webToken` ayarını değiştirmez.
+  {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await mockApi(page, { available: true });
+    await page.addInitScript(() => localStorage.setItem("hydra.token", "cihaz-tokeni"));
+    await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    await page.click('.tab[data-view="settings"]');
+    await page.waitForSelector("#settingsForm:not([hidden])", { timeout: 15000 });
+    check(
+      (await page.locator("#deviceToken").inputValue()) === "cihaz-tokeni",
+      "cihaz alanı localStorage değerini gösteriyor",
+    );
+    check(
+      (await page.locator("#setToken").inputValue()) === "sunucu-tokeni",
+      "sunucu alanı webToken değerini gösteriyor",
+    );
+    // Cihaz alanını temizleyip kaydet → PUT yok, sunucu politikası değişmez.
+    await page.fill("#deviceToken", "");
+    await page.click("#deviceSave");
+    await page.waitForTimeout(700);
+    const storedAfterClear = await page.evaluate(() => localStorage.getItem("hydra.token"));
+    check(!storedAfterClear, "cihaz anahtarı temizlenince localStorage boşaldı");
+    check(
+      (page.__calls?.savedSettings ?? []).length === 0,
+      "cihaz kaydı ayarlar PUT'u göndermedi (webToken değişmedi)",
+    );
+    // Cihaz alanına başka değer yazıp ayarları kaydet → PUT'ta webToken hâlâ sunucu değeri.
+    await page.fill("#deviceToken", "baska-cihaz-tokeni");
+    await page.click("#settingsSave");
+    let putBody = null;
+    for (let i = 0; i < 50 && !putBody; i += 1) {
+      await page.waitForTimeout(100);
+      putBody = page.__calls?.savedSettings?.[0] ?? null;
+    }
+    check(putBody?.webToken === "sunucu-tokeni", `ayar PUT'u cihaz değerini değil webToken'ı gönderdi (${putBody?.webToken})`);
+    const storedAfterSettings = await page.evaluate(() => localStorage.getItem("hydra.token"));
+    check(!storedAfterSettings, "ayar kaydı cihaz anahtarını localStorage'a yazmadı");
+    check(errors.length === 0, `konsol hatası yok (${errors.join(" | ")})`);
+    await page.close();
+  }
+
+  // 14) U12: ayarlar 401 olsa bile cihaz bağlantı girişi görünür ve kullanılabilir.
+  {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await mockApi(page, { available: true, settingsUnauthorized: true });
+    await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    await page.click('.tab[data-view="settings"]');
+    await page.waitForSelector("#devicePanel:not([hidden])", { timeout: 15000 });
+    check(await page.locator("#devicePanel").isVisible(), "401'de cihaz paneli görünür");
+    check(await page.locator("#deviceToken").isEnabled(), "401'de cihaz alanı kullanılabilir");
+    await page.fill("#deviceToken", "kurtarma-tokeni");
+    await page.click("#deviceSave");
+    await page.waitForFunction(() => localStorage.getItem("hydra.token") === "kurtarma-tokeni", null, {
+      timeout: 10000,
+    });
+    check(true, "401'de cihaz anahtarı kaydedildi");
+    check(
+      (page.__calls?.savedSettings ?? []).length === 0,
+      "cihaz kaydı sunucu ayarı PUT'u göndermedi",
+    );
+    check(await page.locator("#devicePanel").isVisible(), "kayıt sonrası cihaz paneli hâlâ görünür");
     await page.close();
   }
 } finally {

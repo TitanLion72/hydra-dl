@@ -99,6 +99,9 @@ const els = {
   importSettingsInput: $("#importSettingsInput"),
   backupStatus: $("#backupStatus"),
   setToken: $("#setToken"),
+  deviceForm: $("#deviceForm"),
+  deviceToken: $("#deviceToken"),
+  deviceStatus: $("#deviceStatus"),
   settingsStatus: $("#settingsStatus"),
   settingsSave: $("#settingsSave"),
   settingsReload: $("#settingsReload"),
@@ -824,7 +827,7 @@ function connectEvents() {
     if (state.items.length === 0) loadDownloads();
   };
 
-  source.onmessage = (event) => {
+  const handleDownloadsEvent = (event) => {
     retryDelay = 2000;
     setConnected(true);
     try {
@@ -834,6 +837,11 @@ function connectEvents() {
       /* bozuk olay: yoksay, sonraki olay tam listeyi getirir */
     }
   };
+
+  // Sunucu tam listeyi `event: downloads` olarak yollar; adsız `message`
+  // onmessage'a düşer. İkisini de dinlemezsek canlı liste bayat kalır.
+  source.onmessage = handleDownloadsEvent;
+  source.addEventListener("downloads", handleDownloadsEvent);
 
   source.onerror = () => {
     closeEvents();
@@ -989,8 +997,19 @@ function sheetLoading() {
   els.sheetLoading.hidden = false;
   els.sheetError.hidden = true;
   els.sheetContent.hidden = true;
-  els.sheetAdd.disabled = false;
+  els.sheetAdd.disabled = true;
   els.sheetAdd.textContent = "İndir";
+}
+
+/**
+ * Torrent'te dosya listesi `loaded` olmadan İndir kapalı (masaüstüyle aynı
+ * semantik). `filesState` yoksa (torrent dışı / eski probe) açık sayılır.
+ */
+function syncSheetAdd() {
+  const probe = state.probe;
+  els.sheetAdd.disabled = Boolean(
+    probe && probe.data && probe.data.kind === "torrent" && probe.filesState !== "loaded",
+  );
 }
 
 function sheetError(message) {
@@ -1095,6 +1114,7 @@ function renderProbe(data, originalUrl) {
     originalUrl,
     format: null,
     candidate: null,
+    filesState: data.kind === "torrent" ? "loading" : "none",
   };
   state.probe = probe;
 
@@ -1192,15 +1212,15 @@ function renderProbe(data, originalUrl) {
   }
 
   els.probeFilename.value = data.filename || "";
-  els.sheetAdd.disabled = false;
   els.sheetAdd.textContent = "İndir";
+  syncSheetAdd();
 
   // Torrent: dosya listesi + seçim (arka planda getirilir).
   probe.files = null;
   const token = ++probeToken;
   if (data.kind === "torrent") {
     els.fileGroup.hidden = false;
-    els.fileSummary.textContent = "Dosya listesi okunuyor… (magnet ise peer beklenir)";
+    els.fileSummary.textContent = t("Torrent dosyaları okunuyor… (magnet ise peer beklenir)");
     els.fileList.replaceChildren();
     void loadTorrentFiles(data.url || originalUrl, probe, token);
   } else {
@@ -1256,24 +1276,42 @@ async function loadTorrentFiles(source, probe, token) {
     if (token !== probeToken || state.probe !== probe) return;
     const files = Array.isArray(listing && listing.files) ? listing.files : [];
     if (files.length === 0) {
-      els.fileGroup.hidden = true;
+      probe.filesState = "empty";
+      probe.files = [];
+      els.fileGroup.hidden = false;
+      els.fileList.replaceChildren();
+      els.fileSummary.textContent = t("Torrent'te indirilecek dosya bulunamadı; İndir kapalı.");
+      syncSheetAdd();
       return;
     }
+    probe.filesState = "loaded";
     probe.files = files;
+    syncSheetAdd();
     if (listing.name && !els.probeFilename.value.trim()) els.probeFilename.value = listing.name;
     if (listing.name) setText(els.probeTitle, listing.name);
     // Secilebilir toplam boyut (motorun tam boyutu yerine secim toplami).
     if (els.probeSize && listing.totalBytes) setText(els.probeSize, formatBytes(listing.totalBytes));
     renderFiles(files);
   } catch (error) {
-    if (token !== probeToken) return;
-    els.fileSummary.textContent = tt`Dosya listesi alınamadı: ${error.message || t("bilinmeyen hata")}`;
+    if (token !== probeToken || state.probe !== probe) return;
+    probe.filesState = "error";
+    probe.files = null;
+    els.fileGroup.hidden = false;
+    els.fileList.replaceChildren();
+    els.fileSummary.textContent =
+      tt`Dosya listesi alınamadı: ${error.message || t("bilinmeyen hata")}` +
+      ` ${t("Dosya listesi alınamadığı için İndir kapalı.")}`;
+    syncSheetAdd();
   }
 }
 
-/** Seçili dosya indeksleri; hepsi seçiliyse `undefined`. */
-function selectedFiles(files) {
-  if (!Array.isArray(files)) return undefined;
+/**
+ * Seçili dosya indeksleri; hepsi seçiliyse `undefined`.
+ * Yalnız `loaded` durumunda anlamlı — yüklenmemiş listeyle gönderim yok.
+ */
+function selectedFiles(probe) {
+  if (!probe || probe.filesState !== "loaded" || !Array.isArray(probe.files)) return undefined;
+  const files = probe.files;
   const picked = files.filter((file) => file.included).map((file) => file.index);
   if (picked.length === 0 || picked.length === files.length) return undefined;
   return picked;
@@ -1316,6 +1354,14 @@ async function addFromProbe() {
   if (!probe) return;
   const data = probe.data;
 
+  // Savunma derinliği: İndir görsel olarak kapalı olsa da erken çıkış.
+  // Liste yüklenmeden `files` göndermek motoru tüm torrent'i indirtir.
+  if (data.kind === "torrent" && probe.filesState !== "loaded") {
+    showToast("Dosya listesi yüklenmeden indirilemez", "error");
+    syncSheetAdd();
+    return;
+  }
+
   const button = els.sheetAdd;
   button.disabled = true;
   const previous = button.textContent;
@@ -1334,11 +1380,15 @@ async function addFromProbe() {
   const filename = els.probeFilename.value.trim();
   if (filename) body.filename = filename;
 
-  const files = selectedFiles(probe.files);
-  if (Array.isArray(probe.files) && probe.files.every((file) => !file.included)) {
+  const files = selectedFiles(probe);
+  if (
+    data.kind === "torrent" &&
+    Array.isArray(probe.files) &&
+    probe.files.every((file) => !file.included)
+  ) {
     showToast("En az bir dosya seçmelisin.", "error");
-    button.disabled = false;
     button.textContent = previous === "Ekleniyor…" ? "İndir" : previous;
+    syncSheetAdd();
     return;
   }
   if (files) body.files = files;
@@ -1357,8 +1407,8 @@ async function addFromProbe() {
   } catch (error) {
     showToast(error.message || "İndirme eklenemedi.", "error");
   } finally {
-    button.disabled = false;
     button.textContent = previous === "Ekleniyor…" ? "İndir" : previous;
+    syncSheetAdd();
   }
 }
 
@@ -1418,7 +1468,11 @@ function applySettings(settings) {
   if (els.setLanguage) els.setLanguage.value = normalizeLanguage(data.language);
   applyLanguage(data.language);
   setText(els.setCapturePort, data.capturePort ? String(data.capturePort) : "—");
-  els.setToken.value = state.token;
+  // Sunucu politikası alanı sunucunun `webToken` değerini gösterir; cihaz
+  // anahtarı ayrı alanda, localStorage'daki değerle yaşar. İkisini karıştırma:
+  // cihaz anahtarını temizlemek sunucu politikasını değiştirmesin.
+  if (els.setToken) els.setToken.value = typeof data.webToken === "string" ? data.webToken : "";
+  if (els.deviceToken) els.deviceToken.value = state.token;
 }
 
 async function loadSettings(force = false) {
@@ -1692,6 +1746,36 @@ function bindBackup() {
   }
 }
 
+function setDeviceStatus(message, kind = "") {
+  const node = els.deviceStatus;
+  if (!node) return;
+  node.textContent = t(message);
+  node.classList.toggle("is-error", kind === "error");
+  node.classList.toggle("is-ok", kind === "ok");
+}
+
+/**
+ * Cihaz bağlantı anahtarını kaydeder: yalnız localStorage + bu oturumun
+ * kimliği değişir, sunucuya `webToken` olarak ASLA yazılmaz (ayarlar PUT'u
+ * bu değeri görmez). Ayarlar yüklenemese bile (401) bu form bağımsız çalışır.
+ */
+function saveDeviceToken() {
+  const value = els.deviceToken ? els.deviceToken.value.trim() : "";
+  storeToken(value);
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  retryDelay = 2000;
+  closeEvents();
+  state.connected = false;
+  connectEvents();
+  setDeviceStatus("Ayarlar kaydedildi.", "ok");
+  void loadDownloads();
+  state.settingsLoaded = false;
+  void loadSettings(true);
+}
+
 function clampInt(value, min, max, fallback) {
   const parsed = parseNumberish(value);
   if (!Number.isFinite(parsed)) return fallback;
@@ -1713,8 +1797,10 @@ async function saveSettings() {
   if (els.setScheduleEnd) next.scheduleEnd = els.setScheduleEnd.value || "";
   if (els.setProxy) next.proxyUrl = els.setProxy.value.trim();
   if (els.setLanguage) next.language = normalizeLanguage(els.setLanguage.value);
+  // Yalnız sunucu politikası alanı `webToken` olur; cihaz anahtarı (deviceToken)
+  // buraya ASLA yazılmaz — ayar kaydı cihaz anahtarını göndermez.
   if (Object.prototype.hasOwnProperty.call(next, "webToken")) {
-    next.webToken = els.setToken.value.trim();
+    next.webToken = els.setToken ? els.setToken.value.trim() : next.webToken;
   }
 
   els.settingsSave.disabled = true;
@@ -1722,11 +1808,12 @@ async function saveSettings() {
   try {
     const saved = await api(ENDPOINTS.settings, { method: "PUT", body: next });
     state.rawSettings = saved && typeof saved === "object" ? saved : next;
-    storeToken(els.setToken.value.trim());
+    // Cihaz anahtarı burada değişmez; yalnız ayrı cihaz formu onu yazar.
     applySettings(state.rawSettings);
     setSettingsStatus("Ayarlar kaydedildi.", "ok");
     showToast("Ayarlar kaydedildi.");
-    // Token değiştiyse olay akışını yeni anahtarla bağla.
+    // Sunucu politikası değiştiyse cihaz anahtarı hâlâ eskiyse akış kopabilir;
+    // cihaz alanından ayrıca kaydedilince `saveDeviceToken` yeniden bağlar.
     if (!state.connected) reconnectNow();
   } catch (error) {
     setSettingsStatus(error.message || "Ayarlar kaydedilemedi.", "error");
@@ -1956,6 +2043,12 @@ function bindNewForm() {
 }
 
 function bindSettings() {
+  if (els.deviceForm) {
+    els.deviceForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      saveDeviceToken();
+    });
+  }
   els.settingsForm.addEventListener("submit", (event) => {
     event.preventDefault();
     saveSettings();
@@ -1987,7 +2080,7 @@ function bindSheet() {
   // Torrent dosya listesinde toplu seçim.
   const setAll = (value) => {
     const files = state.probe && state.probe.files;
-    if (!Array.isArray(files)) return;
+    if (!state.probe || state.probe.filesState !== "loaded" || !Array.isArray(files)) return;
     for (const file of files) file.included = value;
     renderFiles(files);
   };
@@ -2074,6 +2167,7 @@ function registerServiceWorker() {
 
 async function boot() {
   state.token = readToken();
+  if (els.deviceToken) els.deviceToken.value = state.token;
   bindQuickForm();
   bindBulk();
   bindBackup();
