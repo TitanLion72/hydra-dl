@@ -1783,6 +1783,45 @@ export async function check() {
     const bottomRows = await page.evaluate(() => document.querySelectorAll("#list .row").length);
     check(bottomRows < 60, `kaydirmada da DOM sinirli (${bottomRows} satir)`);
 
+    // Kaydırma sonrası satır içeriği doğru kalmalı (önbellekli yol).
+    const lastName = await page.evaluate(
+      () => document.querySelector('#list .row[data-id="dl-many-299"] .name')?.textContent ?? "",
+    );
+    check(lastName === "dosya-299.mp4", `son satirin adi dogru (${lastName})`);
+
+    // Penceredeki satır küçük kaydırmada yeniden yazılmamalı: ikon SVG
+    // düğümüne işaret koy, kaydır, aynı düğümün yerinde kaldığını gör.
+    // (updateRow yeniden çalışsa innerHTML yeni SVG üretir, işaret uçar.)
+    await page.evaluate(() => {
+      const content = document.querySelector(".content");
+      if (content) content.scrollTop = 0;
+    });
+    await page.waitForFunction(
+      () => document.querySelector('#list .row[data-id="dl-many-0"]') !== null,
+      null,
+      { timeout: 15_000 },
+    );
+    const topBackName = await page.evaluate(
+      () => document.querySelector('#list .row[data-id="dl-many-0"] .name')?.textContent ?? "",
+    );
+    check(topBackName === "dosya-000.mp4", `basa donunce ilk satir dogru (${topBackName})`);
+    await page.evaluate(() => {
+      const svg = document.querySelector('#list .row[data-id="dl-many-0"] .type-icon svg');
+      if (svg) svg.__hydraMark = "keep";
+      const content = document.querySelector(".content");
+      if (content) content.scrollTop = 24;
+    });
+    await page.waitForTimeout(400);
+    const iconKept = await page.evaluate(
+      () => document.querySelector('#list .row[data-id="dl-many-0"] .type-icon svg')?.__hydraMark === "keep",
+    );
+    check(iconKept, "kaydirmada degismeyen satir yeniden yazilmadi (ikon dugumu kaldi)");
+    await page.evaluate(() => {
+      const content = document.querySelector(".content");
+      if (content) content.scrollTop = 0;
+    });
+    await page.waitForTimeout(200);
+
     // --- 6g. Toplu secim --------------------------------------------------
     await page.evaluate(() => {
       const content = document.querySelector(".content");

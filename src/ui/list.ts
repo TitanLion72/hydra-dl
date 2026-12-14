@@ -3,6 +3,8 @@ import type { Download } from "../api";
 import {
   buildLayout,
   clampScroll,
+  LayoutCache,
+  pruneRowHeights,
   visibleRange,
   VIRTUAL_THRESHOLD,
   type Layout,
@@ -19,6 +21,17 @@ const rowHeights = new Map<string, number>();
 
 let virtualMode = false;
 let scrollScheduled = false;
+
+/**
+ * Layout önbelleği (P4): anahtar `visible` dizisinin başvurusu — üst
+ * katman (toolbar) veri değişmeden aynı diziyi döndürdüğü için kaydırma
+ * karelerinde ofsetler yeniden hesaplanmaz. Ölçülen yükseklikler
+ * değişince sürüm artar ve layout bir kez yenilenir.
+ */
+const layoutCache = new LayoutCache();
+let heightsVersion = 0;
+/** Hangi `visible` başvurusu için budamanın yapıldığı (veri değişimi başına bir kez). */
+let prunedFor: Download[] | null = null;
 
 /** Tüm satırları DOM'dan ve kayıttan kaldırır. */
 export function resetRows() {
@@ -57,13 +70,28 @@ export function renderList(visible: Download[], selection: ReadonlySet<string>) 
   const useVirtual = visible.length >= VIRTUAL_THRESHOLD;
   setVirtualMode(useVirtual);
 
-  const ids = visible.map((item) => item.id);
+  let ids: string[];
   let layout: Layout | null = null;
   if (useVirtual) {
-    layout = buildLayout(ids, (id) => rowHeights.get(id));
+    // Yeni veri geldiğinde (yeni `visible` başvurusu) bir kez: silinen
+    // kayıtların yüksekliklerini at. Kaydırma karelerinde tekrarlanmaz.
+    if (prunedFor !== visible) {
+      pruneRowHeights(
+        rowHeights,
+        visible.map((item) => item.id),
+      );
+      prunedFor = visible;
+    }
+    ({ entry: { ids, layout } } = layoutCache.get(visible, heightsVersion, () => {
+      const builtIds = visible.map((item) => item.id);
+      return { ids: builtIds, layout: buildLayout(builtIds, (id) => rowHeights.get(id)) };
+    }));
     // Liste kısaldıysa kaydırma boşluğa düşmesin.
     const maxScroll = clampScroll(contentEl.scrollTop, layout.total, contentEl.clientHeight);
     if (Math.abs(maxScroll - contentEl.scrollTop) > 1) contentEl.scrollTop = maxScroll;
+  } else {
+    ids = visible.map((item) => item.id);
+    prunedFor = visible;
   }
 
   const range = layout
@@ -116,11 +144,16 @@ export function renderList(visible: Download[], selection: ReadonlySet<string>) 
     }
   }
   if (changed) {
-    const corrected = buildLayout(ids, (id) => rowHeights.get(id));
-    listEl.style.height = `${corrected.total}px`;
+    // Sürüm artışı önbelleği ıskalatır; düzeltilmiş layout bir kez hesaplanır.
+    heightsVersion += 1;
+    ({ entry: { layout: layout } } = layoutCache.get(visible, heightsVersion, () => ({
+      ids,
+      layout: buildLayout(ids, (id) => rowHeights.get(id)),
+    })));
+    listEl.style.height = `${layout.total}px`;
     for (let index = range.start; index < range.end; index += 1) {
       const refs = rows.get(ids[index]);
-      if (refs) positionRow(refs, corrected.offsets[index]);
+      if (refs) positionRow(refs, layout.offsets[index]);
     }
   }
 }

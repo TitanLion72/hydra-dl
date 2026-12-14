@@ -13,11 +13,66 @@ use reqwest::Client;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use tokio::sync::{Mutex, Notify};
 
 /// Aynı anda indirilecek segment sayısı.
 pub const SEGMENT_CONCURRENCY: usize = 6;
 /// Tek segment için üst sınır (bozuk manifest diskleri doldurmasın).
 const MAX_SEGMENT_BYTES: u64 = 512 * 1024 * 1024;
+/// Sıralama tamponundaki (henüz yazılamayan) bayt bütçesi: 64 MiB.
+/// Gerekçe: tipik DASH segmentleri birkaç MiB; 64 MiB kabaca erken segment
+/// gecikirken birikebilecek ~10-20 segmenti RAM'de tutar ama sınırsız
+/// birikmeyi keser. Yazılacak sıradaki segment bütçeye bakılmadan her
+/// zaman kabul edilir, böylece ilk segment geç gelse bile ilerleme sürer
+/// (kilitleme yok); tek başına bütçeyi aşan dev segment de kabul edilir.
+pub const PENDING_BYTE_BUDGET: u64 = 64 * 1024 * 1024;
+
+/// Sıralama tamponu durumu: yazılmayı bekleyen toplam bayt + sıradaki indeks.
+#[derive(Debug, Default)]
+struct PendingBudget {
+    pending_bytes: u64,
+    next_to_write: usize,
+}
+
+/// Bir tamamlanan segment tampona girmeden önce bütçe kapısından geçer mi?
+/// Saf karar: sıradaki segment her zaman geçer (ilerleme güvencesi);
+/// tampon boşsa tek segment her zaman geçer (dev segment kilitlenmesin);
+/// yoksa toplam bütçeyi aşmamalı.
+fn budget_admits(pending_bytes: u64, chunk_len: u64, is_next_to_write: bool) -> bool {
+    is_next_to_write
+        || pending_bytes == 0
+        || pending_bytes.saturating_add(chunk_len) <= PENDING_BYTE_BUDGET
+}
+
+/// Tamamlanan segmenti bütçe doluyken bekletir; yazıcı tamponu boşalttıkça
+/// (ve sıradaki segment değişince) haberdar olur. İptalde hemen döner:
+/// bekleyen görev yazıcıyı kilitlemez.
+async fn await_pending_budget(
+    budget: &Arc<Mutex<PendingBudget>>,
+    notify: &Arc<Notify>,
+    index: usize,
+    chunk_len: u64,
+    cancel: &CancelToken,
+) -> Result<(), DashError> {
+    loop {
+        // `notified` önce kurulup etkinleştirilir; kontrolle yarışta
+        // bildirim kaçırılmaz (tokio Notify deseni).
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        let _ = notified.as_mut().enable();
+        {
+            let mut state = budget.lock().await;
+            if budget_admits(state.pending_bytes, chunk_len, index == state.next_to_write) {
+                state.pending_bytes = state.pending_bytes.saturating_add(chunk_len);
+                return Ok(());
+            }
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(DashError::Cancelled),
+            _ = &mut notified => {}
+        }
+    }
+}
 
 #[derive(Debug)]
 pub enum DashError {
@@ -143,6 +198,11 @@ async fn download_track_inner(
 
     let done = Arc::new(AtomicU64::new(0));
     let written = Arc::new(AtomicU64::new(0));
+    // Bayt bütçesi durumu (P5): tamamlanan segmentler bu kapıdan geçmeden
+    // sıralama tamponuna giremez; erken segment gecikirse sonrakiler
+    // sınırsız birikmek yerine bekler.
+    let budget = Arc::new(Mutex::new(PendingBudget::default()));
+    let budget_notify = Arc::new(Notify::new());
     let count = track.segments.len();
 
     // Segmentler paralel indirilir, ama **sırayla** diske yazılır: DASH segmentleri
@@ -170,6 +230,8 @@ async fn download_track_inner(
         let limiter: &RateLimiter = limiter;
         let done = done.clone();
         let written = written.clone();
+        let budget = budget.clone();
+        let budget_notify = budget_notify.clone();
         let referer = referer.clone();
         let cookie = cookie.clone();
         let extra = extra.clone();
@@ -188,6 +250,11 @@ async fn download_track_inner(
             let so_far =
                 written.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64;
             progress(finished, count, so_far);
+            // Tampon bütçesi: doluysa bu segment yazıcı boşaltana kadar
+            // bekler (bellekte yalnız bu görev tutar; yeni indirme
+            // başlayamaz çünkü eşzamanlılık sınırı dolu kalır).
+            await_pending_budget(&budget, &budget_notify, index, bytes.len() as u64, cancel)
+                .await?;
             Ok::<(usize, Vec<u8>), DashError>((index, bytes))
         }
     }))
@@ -204,7 +271,16 @@ async fn download_track_inner(
                 .map_err(|e| DashError::Message(format!("segment yazılamadı: {e}")))?;
             total += chunk.len() as u64;
             next_to_write += 1;
+            // Bayt bütçesi: yazılan segmentin payını düş, sıradakini ilerlet.
+            {
+                let mut state = budget.lock().await;
+                state.pending_bytes = state.pending_bytes.saturating_sub(chunk.len() as u64);
+                state.next_to_write = next_to_write;
+            }
         }
+        // Bekleyen indirme görevlerini uyandır (yeni sıradaki segment
+        // bütçeye bakılmadan geçebilir, boşalan pay başkalarına yer açar).
+        budget_notify.notify_waiters();
     }
     file.flush()
         .await
@@ -341,5 +417,96 @@ mod tests {
         assert_eq!(pick(TrackKind::Video, "video/webm"), "webm");
         assert_eq!(pick(TrackKind::Audio, "audio/mp4"), "m4a");
         assert_eq!(pick(TrackKind::Audio, "audio/webm"), "weba");
+    }
+
+    #[test]
+    fn butce_sabiti_64_mib_olarak_sabitli() {
+        assert_eq!(PENDING_BYTE_BUDGET, 64 * 1024 * 1024);
+        assert!(PENDING_BYTE_BUDGET > 0 && PENDING_BYTE_BUDGET <= MAX_SEGMENT_BYTES);
+    }
+
+    #[test]
+    fn butce_karari_siradakini_ve_bos_tamponu_her_zaman_gecirir() {
+        // Sıradaki segment bütçe ne olursa olsun geçer (ilerleme güvencesi).
+        assert!(budget_admits(u64::MAX, 1, true));
+        assert!(budget_admits(PENDING_BYTE_BUDGET, u64::MAX, true));
+        // Boş tampon tek başına dev segmenti de alır (kilitlenme olmasın).
+        assert!(budget_admits(0, u64::MAX, false));
+        // Tam sınır: sığan geçer, taşan bekler.
+        assert!(budget_admits(PENDING_BYTE_BUDGET - 10, 10, false));
+        assert!(!budget_admits(PENDING_BYTE_BUDGET - 10, 11, false));
+        assert!(!budget_admits(PENDING_BYTE_BUDGET, 1, false));
+        // Taşma saturating: MAX + MAX paniklemez, yine de reddeder.
+        assert!(!budget_admits(u64::MAX, u64::MAX, false));
+        assert!(budget_admits(5, 0, false));
+    }
+
+    #[test]
+    fn ilk_segment_gecikse_bile_sira_korumali_ilerleme_surur() {
+        use std::collections::BTreeMap;
+
+        fn drain(
+            pending: &mut BTreeMap<usize, u64>,
+            pending_bytes: &mut u64,
+            next_to_write: &mut usize,
+            written: &mut Vec<usize>,
+        ) {
+            while let Some(len) = pending.remove(next_to_write) {
+                *pending_bytes -= len;
+                written.push(*next_to_write);
+                *next_to_write += 1;
+            }
+        }
+
+        let chunk = PENDING_BYTE_BUDGET / 2;
+        let mut pending: BTreeMap<usize, u64> = BTreeMap::new();
+        let mut pending_bytes = 0u64;
+        let mut next_to_write = 0usize;
+        let mut written: Vec<usize> = Vec::new();
+
+        // Segment 1 ve 2 önce tamamlanır: bütçeye ikisi de sığar.
+        assert!(budget_admits(pending_bytes, chunk, false));
+        pending.insert(1, chunk);
+        pending_bytes += chunk;
+        assert!(budget_admits(pending_bytes, chunk, false));
+        pending.insert(2, chunk);
+        pending_bytes += chunk;
+        drain(
+            &mut pending,
+            &mut pending_bytes,
+            &mut next_to_write,
+            &mut written,
+        );
+        assert!(written.is_empty(), "0 gelmeden hiçbir şey yazılamaz");
+
+        // Segment 3 bütçeyi taşıracağı için bekler (indirilen görevde kalır).
+        assert!(!budget_admits(pending_bytes, chunk, false));
+
+        // Geciken 0. segment sıradaki olduğu için bütçeye bakmadan geçer
+        // ve tampon sırayla boşalır: 0, 1, 2 yazılır, kilitlenme yok.
+        assert!(budget_admits(pending_bytes, chunk, true));
+        pending.insert(0, chunk);
+        pending_bytes += chunk;
+        drain(
+            &mut pending,
+            &mut pending_bytes,
+            &mut next_to_write,
+            &mut written,
+        );
+        assert_eq!(written, vec![0, 1, 2]);
+        assert_eq!(pending_bytes, 0);
+
+        // Boşalan bütçe bekleyen 3'ü geçirir; içerik sırası bozulmadan biter.
+        assert!(budget_admits(pending_bytes, chunk, next_to_write == 3));
+        pending.insert(3, chunk);
+        pending_bytes += chunk;
+        drain(
+            &mut pending,
+            &mut pending_bytes,
+            &mut next_to_write,
+            &mut written,
+        );
+        assert_eq!(written, vec![0, 1, 2, 3]);
+        assert_eq!(pending_bytes, 0);
     }
 }

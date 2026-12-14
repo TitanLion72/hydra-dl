@@ -120,10 +120,41 @@ export function sortDownloads(items: Download[]): Download[] {
   return copy;
 }
 
+/**
+ * Görünür liste önbelleği: kaydırma yolu `visibleDownloads`'u her karede
+ * çağırır; kaynak liste başvurusu ve filtre ölçütleri aynıysa önceki
+ * filtre+sıralama sonucu aynen döner (yeni dizi üretilmez, alt katman
+ * bunu layout önbelleği anahtarı olarak kullanır). Veri olayında kaynak
+ * dizi başvurusu değişir, ölçüt değişiminde anahtar ıskalar.
+ */
+interface VisibleCache {
+  source: Download[];
+  filter: Filter;
+  kindFilter: KindFilter;
+  query: string;
+  sort: Sort;
+  result: Download[];
+}
+
+let visibleCache: VisibleCache | null = null;
+
 /** Mevcut filtre/arama/sıralamaya göre görünen kayıtlar. */
 export function visibleDownloads(): Download[] {
   if (!deps) return [];
-  return sortDownloads(deps.getDownloads().filter(matches));
+  const source = deps.getDownloads();
+  if (
+    visibleCache &&
+    visibleCache.source === source &&
+    visibleCache.filter === filter &&
+    visibleCache.kindFilter === kindFilter &&
+    visibleCache.query === query &&
+    visibleCache.sort === sort
+  ) {
+    return visibleCache.result;
+  }
+  const result = sortDownloads(source.filter(matches));
+  visibleCache = { source, filter, kindFilter, query, sort, result };
+  return result;
 }
 
 /** Arama metnini temizler (Esc ile arama temizleme). */

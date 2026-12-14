@@ -1,7 +1,7 @@
 /* Indirme satiri: olusturma ve guncelleme. `main.ts`'ten ayrildi (davranis ayni). */
 import type { Download, Status } from "../api";
 import { seedRatioLabel } from "../api";
-import { t, tt } from "../i18n";
+import { getLanguage, t, tt } from "../i18n";
 import { formatBytes, formatEta } from "./format";
 
 export interface RowRefs {
@@ -19,6 +19,17 @@ export interface RowRefs {
   error: HTMLElement;
   actions: HTMLElement;
   actionsKey: string;
+  /**
+   * Son yazılan kaydın kimliği (nesne başvurusu) + seçim + dil durumu.
+   * Üçü de aynıysa satırı yeniden yazmak SVG/eylem üretimi dahil boşa
+   * DOM işi çıkarır; özellikle kaydırma karelerinde atlanır. Alanların
+   * içerik bazlı karşılaştırması yerine başvuru+dil anahtarı bilinçli:
+   * veri olayları yeni nesnelerle gelir (güncelleme yine çalışır),
+   * dil değişimi anahtarı bozar.
+   */
+  lastItem: Download | null;
+  lastPicked: boolean;
+  lastLang: string;
 }
 
 const ICONS: Record<string, string> = {
@@ -180,6 +191,9 @@ export function createRow(item: Download, selection: ReadonlySet<string>): RowRe
     error: root.querySelector(".row-error") as HTMLElement,
     actions: root.querySelector(".actions") as HTMLElement,
     actionsKey: "",
+    lastItem: null,
+    lastPicked: false,
+    lastLang: "",
   };
   updateRow(refs, item, selection);
   return refs;
@@ -187,9 +201,13 @@ export function createRow(item: Download, selection: ReadonlySet<string>): RowRe
 
 /** Satirin gorunen alanlarini kayda gore tazeler (sanal listede her turda). */
 export function updateRow(refs: RowRefs, item: Download, selection: ReadonlySet<string>) {
+  const picked = selection.has(item.id);
+  const lang = getLanguage();
+  // Değişmeyen satırı yeniden yazma (P4): aynı kayıt başvurusu + seçim +
+  // dil aynıysa görünür içerik aynıdır; kaydırma kareleri bu yoldan geçer.
+  if (refs.lastItem === item && refs.lastPicked === picked && refs.lastLang === lang) return;
   const frac = clampFraction(item);
   refs.root.dataset.status = item.status;
-  const picked = selection.has(item.id);
   refs.root.classList.toggle("selected", picked);
   refs.pick.checked = picked;
   refs.name.textContent = item.filename;
@@ -289,4 +307,8 @@ export function updateRow(refs: RowRefs, item: Download, selection: ReadonlySet<
       )
       .join("");
   }
+
+  refs.lastItem = item;
+  refs.lastPicked = picked;
+  refs.lastLang = lang;
 }
