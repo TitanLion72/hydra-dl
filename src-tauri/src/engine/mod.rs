@@ -5,7 +5,7 @@ pub mod fetch;
 pub mod hls;
 pub mod http;
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{watch, Mutex};
@@ -44,22 +44,27 @@ impl CancelToken {
 
 /// Havuzlu (global) token bucket: tum baglantilar ayni butceden yer.
 /// `limit == 0` sinirsiz demektir.
+///
+/// TASARIM KARARI (Faz B1, secenek a): global limite gore toplam tavan bu
+/// tek limiterda, aktif sayisina BOLUNMEDEN uygulanir; her `consume`
+/// rezervasyonu `next_free` tek zaman cizelgesine tam global hizdan girer.
+/// Boylece toplam hiz ≈ global limit olur (eski bolme + tek cizelge cifte
+/// kisitlayip toplamı global/aktif'e dusuruyordu). Adil paylasim ayri bir
+/// kota zinciriyle (secenek b) degil, rezervasyon sirasinin dogal
+/// sonucuyla olur: isciler chunk chunk duzenli tuketir, rezervasyonunu
+/// alan uyur — acgozlu bir isci toplam tavani asamaz, digerleri rezervasyon
+/// sirasinda yerini alir. Ihtiyac olursa adil kota sonra ayri katman olarak
+/// eklenebilir; simdilik olculebilir dogruluk (toplam = limit) oncelikli.
 #[derive(Debug)]
 pub struct RateLimiter {
     limit: AtomicU64,
-    /// Su anda indiren **acik indirme** sayisi (baglanti degil, indirme).
-    active: AtomicUsize,
     next_free: Mutex<Instant>,
 }
-
-/// Paylasimda indirme basina alt sinir: cok kalabalikta akis tamamen durmasin.
-const MIN_SHARE_BYTES: u64 = 1024;
 
 impl RateLimiter {
     pub fn new(limit_bytes_per_sec: u64) -> Arc<Self> {
         Arc::new(Self {
             limit: AtomicU64::new(limit_bytes_per_sec),
-            active: AtomicUsize::new(1),
             next_free: Mutex::new(Instant::now()),
         })
     }
@@ -68,28 +73,10 @@ impl RateLimiter {
         self.limit.store(limit_bytes_per_sec, Ordering::Relaxed);
     }
 
-    /// Kac indirme acik? Butce bunlara bolunur (0 = sinirsiz kalir).
-    pub fn set_active(&self, active: usize) {
-        self.active.store(active.max(1), Ordering::Relaxed);
-    }
-
-    /// Bu baglantinin kullanabilecegi hiz (bayt/sn). 0 = sinirsiz.
-    ///
-    /// Neden boluyoruz: tek bir global kova, bir indirmenin tum butceyi
-    /// yemesine izin veriyordu (10 indirme varsa biri hepsini alir). Adil
-    /// paylasim, kullanicinin "10 indirme" ayarinin gercekten is gormesini saglar.
-    pub fn effective_limit(&self) -> u64 {
-        let limit = self.limit.load(Ordering::Relaxed);
-        if limit == 0 {
-            return 0;
-        }
-        let active = self.active.load(Ordering::Relaxed).max(1) as u64;
-        (limit / active).max(MIN_SHARE_BYTES.min(limit))
-    }
-
     /// `bytes` kadar veri icin siraya gir; gerekiyorsa uyur.
+    /// Rezervasyon tam global hizdan yapilir (bolme yok); 0 = sinirsiz.
     pub async fn consume(&self, bytes: u64) {
-        let limit = self.effective_limit();
+        let limit = self.limit.load(Ordering::Relaxed);
         if limit == 0 || bytes == 0 {
             return;
         }
@@ -110,39 +97,52 @@ impl RateLimiter {
 mod tests {
     use super::*;
 
-    /// Butce acik indirmelere bolunur; tek indirme tum limiti almaz.
-    #[test]
-    fn hiz_butcesi_acik_indirmelere_paylastirilir() {
-        let limiter = RateLimiter::new(1_000_000);
-        // Tek indirme: tum butce.
-        assert_eq!(limiter.effective_limit(), 1_000_000);
-        // 4 indirme: her biri ceyrek.
-        limiter.set_active(4);
-        assert_eq!(limiter.effective_limit(), 250_000);
-        // Sifir/ anlamsiz sayi tek sayilir (sifira bolme yok).
-        limiter.set_active(0);
-        assert_eq!(limiter.effective_limit(), 1_000_000);
-        // Sinirsiz limitte paylasim da sinirsiz kalir.
-        let unlimited = RateLimiter::new(0);
-        unlimited.set_active(8);
-        assert_eq!(unlimited.effective_limit(), 0, "0 = sinirsiz");
+    /// Olcum yardimcisi: `consumers` eszamanli tuketici, paylasilan ayni
+    /// limiterdan toplam `total_bytes` bayti chunk chunk tuketir; olculen
+    /// toplam hizi (bayt/sn) dondurur. Gercek ag gerekmez.
+    async fn olculen_toplam_hiz(consumers: usize) -> f64 {
+        const LIMIT: u64 = 1_000_000; // 1 MB/s
+        const CHUNK: u64 = 10_000;
+        const TOTAL: u64 = 1_000_000; // ~1 sn'lik rezervasyon araligi
+        let limiter = RateLimiter::new(LIMIT);
+        let per_consumer = ((TOTAL / CHUNK) / consumers as u64) as usize;
+        let start = Instant::now();
+        let mut handles = Vec::new();
+        for _ in 0..consumers {
+            let l = limiter.clone();
+            handles.push(tokio::spawn(async move {
+                for _ in 0..per_consumer {
+                    l.consume(CHUNK).await;
+                }
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        let elapsed = start.elapsed().as_secs_f64();
+        (per_consumer as u64 * CHUNK * consumers as u64) as f64 / elapsed
     }
 
-    /// Paylasimdan sonra bile alt sinir korunur: cok indirme varsa her biri
-    /// en az 1 KB/s alir (akis tamamen durmasin).
-    #[test]
-    fn paylasim_sifira_dusurmez() {
-        let limiter = RateLimiter::new(1_000_000);
-        limiter.set_active(5_000);
+    /// Geregin bandi: toplam hiz global limitin %50-%150'si olmali
+    /// (bolme kalkinca toplam ≈ limit; eski bolmede 4 tuketiciyle ≈ %25 olurdu).
+    /// Genis bant CI'da zamanlama gurultusunu tolere eder, bolmeyi yakalar.
+    fn banda_kontrol(hiz: f64) {
         assert!(
-            limiter.effective_limit() >= 1024,
-            "cok bolmede bile alt sinir var: {}",
-            limiter.effective_limit()
+            (500_000.0..=1_500_000.0).contains(&hiz),
+            "toplam hiz limit bandinda olmali, olculen={hiz:.0}"
         );
-        // Alt sinir limitin kendisini asamaz (limit < alt sinir ise limit kalir).
-        let tiny = RateLimiter::new(500);
-        tiny.set_active(100);
-        assert_eq!(tiny.effective_limit(), 500, "limitten fazla verilmez");
+    }
+
+    #[tokio::test]
+    async fn toplam_hiz_iki_tuketiciyle_global_limitte() {
+        let hiz = olculen_toplam_hiz(2).await;
+        banda_kontrol(hiz);
+    }
+
+    #[tokio::test]
+    async fn toplam_hiz_dort_tuketiciyle_global_limitte() {
+        let hiz = olculen_toplam_hiz(4).await;
+        banda_kontrol(hiz);
     }
 
     #[tokio::test]
@@ -181,6 +181,16 @@ mod tests {
             "elapsed={:?}",
             start.elapsed()
         );
+    }
+
+    /// `set_limit(0)` canli limiteri sinirsiza cevirir (ayar degisimi yolu).
+    #[tokio::test]
+    async fn set_limit_sifir_sinirsiz_yapar() {
+        let limiter = RateLimiter::new(100_000);
+        limiter.set_limit(0);
+        let start = Instant::now();
+        limiter.consume(10_000_000).await;
+        assert!(start.elapsed() < Duration::from_millis(100));
     }
 
     #[tokio::test]

@@ -209,9 +209,9 @@ fn torrent_saved_selection(files: Option<&[TorrentFile]>) -> Option<Vec<usize>> 
 }
 
 /// Worker için hız limitori: indirme başına override varsa işçi-yerel
-/// limiter (`Some(v)` → `v*1024` B/sn, `0` → sınırsız yerel), yoksa paylaşılan
-/// global limiter. `RateLimiter::new` `Arc` döner; yerel limiter worker
-/// süresince yaşar.
+/// limiter (`Some(v)` → `v*1024` B/sn tam override hızı, `0` → sınırsız
+/// yerel), yoksa paylaşılan global limiter (toplam tavan onda, bölme yok).
+/// `RateLimiter::new` `Arc` döner; yerel limiter worker süresince yaşar.
 fn worker_limiter(state: &Arc<AppState>, item: &Download) -> Arc<RateLimiter> {
     match item.speed_limit_kbps {
         Some(kbps) => RateLimiter::new(kbps.saturating_mul(1024)),
@@ -627,8 +627,8 @@ pub fn schedule(state: &Arc<AppState>) {
         let mut store = state.store.lock().unwrap();
         let max = store.settings.max_concurrent;
         let running = store.running_count();
-        // Hiz butcesi acik indirmelere bolunur: tek indirme tum limiti yemesin.
-        state.limiter().set_active(running.max(1));
+        // Global hiz butcesi bolunmez (Faz B1): toplam tavan tek limiterda
+        // tam global hizla uygulanir, aktif sayisi limiter'a bildirilmez.
         if running >= max {
             return;
         }
