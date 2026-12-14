@@ -3,6 +3,11 @@
 # Kural: yeni bir zaafiyet (vulnerability) muaf tutulacaksa buraya **gerekçesiyle**
 # yazılır ve her sürümde gözden geçirilir. "Unmaintained"/"unsound" uyarıları
 # güvenlik açığı değildir; yalnız uyarır, CI'yı kırmaz.
+#
+# Muafiyet gözden geçirme tarihi: 2027-03-15 — bu tarihte ya muafiyet
+# kaldırılır ya da librqbit-utp'nin güncel durumu yeniden yazılıp tarih ötelenir.
+# Haftalık audit workflow'u (.github/workflows/audit.yml) yeni danışmanlıkları
+# her hafta yüzeye çıkarır; bu dosya yalnız gerekçeli muafiyetleri taşır.
 
 [advisories]
 # Zaafiyet bulunursa CI kırılır (varsayılan). yanked crate'ler de kırar.

@@ -65,3 +65,20 @@ yarışı sıklığı, P4/P5 bellek baskısı, A11 CI tarayıcı kapsamı.
 1. U6: seçenekler her indirmede sıfırlansın mı, yoksa "kalıcı yap" tercihi mi?
 2. G2: çerez kalıcılığı belgeye uydurulup öyle mi kalacak, OS keychain'e mi?
 3. Faz sırası: A (önerilen) → B → C onayı.
+
+_Kararlar (2026-12-15): U6 = her seferinde sıfırla, kalıcılık opsiyonel
+anahtar. Faz sırası onaylandı. G2 = belge gerçeğe çekildi + Completed'da
+temizlik (bkz. C1)._
+
+## Boyut baz çizgisi (P8, 2026-12-15 ölçümü)
+
+| Artefakt | Boyut |
+|---|---|
+| `hydra-dl.exe` (release, LTO+strip) | 14,49 MB |
+| NSIS kurulum (v1.1.0, yerel derleme) | 4,81 MB |
+| NSIS geçmişi | 0.3.7: 4,50 → 0.8.1: 4,74 → 1.0.0: 4,78 → 1.1.0: 4,81 MB |
+
+Trend yavaş şişme (~%7, on sürüm); daraltma adayı bağımlılıklar
+(librqbit/P2P zinciri, tokio full, aws-lc-rs+ring birlikteliği, TLS).
+Öncelik düşük; her sürümde NSIS boyutunun 5,2 MB'ı aşmaması izlenecek
+eşik olarak önerilir. Haftalık audit: `.github/workflows/audit.yml`.

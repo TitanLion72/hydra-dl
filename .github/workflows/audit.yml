@@ -1,0 +1,45 @@
+name: Audit
+
+# Zamanlanmış bağımlılık denetimi: yeni danışmanlıklar CI'daki yeşil
+# koşumu beklemeden fark edilsin. Kırmızı koşum = yeni zaafiyet var
+# (ayrıntı logda). Muafiyetler src-tauri/.cargo/audit.toml'da gerekçeli.
+
+on:
+  schedule:
+    - cron: "17 7 * * 1" # pazartesi 07:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Bağımlılık denetimi (haftalık)
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Depoyu al
+        uses: actions/checkout@v4
+
+      - name: Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Bağımlılıkları kur
+        run: npm ci
+
+      - name: Rust toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: cargo-audit kurulumu
+        run: cargo install cargo-audit --locked
+
+      - name: Rust bağımlılık denetimi (RUSTSEC)
+        working-directory: src-tauri
+        run: cargo audit
+
+      - name: npm güvenlik denetimi
+        run: npm audit --audit-level=high
