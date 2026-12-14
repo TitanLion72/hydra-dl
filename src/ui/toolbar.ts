@@ -176,13 +176,15 @@ export function render() {
       p.textContent = tt`"${query.trim()}" için sonuç bulunamadı. Aramayı temizleyip başka bir şey deneyebilirsin.`;
     } else {
       empty.querySelector("h2")!.textContent = t("Bu filtrede kayıt yok");
-      empty.querySelector("p")!.textContent =
-        "Başka bir sekmeye geçebilir ya da yeni bir bağlantı ekleyebilirsin.";
+      empty.querySelector("p")!.textContent = t(
+        "Başka bir sekmeye geçebilir ya da yeni bir bağlantı ekleyebilirsin.",
+      );
     }
   } else {
     empty.querySelector("h2")!.textContent = t("Henüz indirme yok");
-    empty.querySelector("p")!.innerHTML =
-      "Bir bağlantı yapıştırıp <b>Ekle</b>'ye bas. Hydra dosyayı parçalara bölüp paralel çeker; kapatıp açsan bile kaldığı yerden devam eder.";
+    empty.querySelector("p")!.innerHTML = t(
+      "Bir bağlantı yapıştırıp <b>Ekle</b>'ye bas. Hydra dosyayı parçalara bölüp paralel çeker; kapatıp açsan bile kaldığı yerden devam eder.",
+    );
   }
 
   updateCounts();
@@ -192,8 +194,8 @@ export function render() {
 
 function updateCounts() {
   if (!deps) return;
-  // Sayımlar aramayı dikkate alır: arama açıkken "Tümü 1" gibi daralır.
-  const scoped = deps.getDownloads().filter(queryMatches);
+  // Sayımlar arama + tür filtresini dikkate alır: ikisi de açıkken daralır.
+  const scoped = deps.getDownloads().filter((d) => queryMatches(d) && kindMatches(d));
   const count = (fn: (d: Download) => boolean) => scoped.filter(fn).length;
   $("#count-all").textContent = String(scoped.length);
   $("#count-active").textContent = String(count((d) => d.status === "downloading"));
@@ -213,16 +215,16 @@ function updateThroughput() {
   const speed = active.reduce((sum, d) => sum + d.speedBps, 0);
   throughput.textContent =
     active.length > 0
-      ? `${active.length} aktif · ${formatBytes(speed)}/s`
+      ? tt`${active.length} aktif · ${formatBytes(speed)}/s`
       : downloads.length > 0
-        ? "boşta"
+        ? t("boşta")
         : "";
 }
 
 function updateTitle() {
   if (!deps) return;
   const active = deps.getDownloads().filter((d) => d.status === "downloading").length;
-  document.title = active > 0 ? `Hydra DL — ${active} indirme` : "Hydra DL";
+  document.title = active > 0 ? tt`Hydra DL — ${active} indirme` : "Hydra DL";
 }
 
 /** Olay dinleyicilerini bir kez kurar (main.ts bir kez çağırır). */
@@ -266,7 +268,7 @@ export function initToolbar(d: ToolbarDeps) {
   $("#clear-btn").addEventListener("click", async () => {
     try {
       await api.clearFinished(false);
-      toast("Biten kayıtlar temizlendi", "info");
+      toast(t("Biten kayıtlar temizlendi"), "info");
     } catch (err) {
       toast(String(err), "error");
     }

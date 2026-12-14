@@ -1491,6 +1491,18 @@ export async function check() {
       const row = rows.find((item) => item.status === status);
       check(row?.badge === label, `${status} rozeti '${label}'`);
     }
+    // U9: erişilebilir adlar dosyaya özgü olmalı.
+    const a11y = await page.evaluate(() => {
+      const row = document.querySelector('#list .row[data-id="dl-http-1"]');
+      return {
+        pick: row?.querySelector(".pick input")?.getAttribute("aria-label") ?? "",
+        name: row?.querySelector(".name")?.getAttribute("aria-label") ?? "",
+        pause: row?.querySelector('button[data-action="pause"]')?.getAttribute("aria-label") ?? "",
+      };
+    });
+    check(a11y.pick.includes("belgesel-4k.mp4"), `U9: secim kutusu etiketi dosya adi iceriyor ('${a11y.pick}')`);
+    check(a11y.name.includes("belgesel-4k.mp4"), `U9: ad etiketi dosya adi iceriyor ('${a11y.name}')`);
+    check(a11y.pause.includes("belgesel-4k.mp4"), `U9: eylem etiketi dosya adi iceriyor ('${a11y.pause}')`);
     check(rows.some((row) => row.kind === "torrent"), "torrent kaydinin ikonu dogru");
     check((await page.locator("#count-all").textContent()).trim() === "5", "sayac 'Tumu' 5 gosteriyor");
     await page.waitForTimeout(300);
@@ -1679,6 +1691,29 @@ export async function check() {
       { timeout: 10_000 },
     );
     check(await page.locator("#save-settings").isEnabled(), "veri gelince kaydet dugmesi acildi");
+
+    // --- 6e-U5. Gec gelen ayar yaniti kirli alani ezmez ---------------------
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#settings-drawer", { state: "hidden", timeout: 10_000 });
+    await page.evaluate(() => {
+      window.__hydraMock.delayMs = { getSettings: 1200 };
+    });
+    await page.click("#settings-btn");
+    await page.waitForSelector("#settings-drawer:not([hidden])", { timeout: 10_000 });
+    await page.fill("#set-concurrent", "9");
+    check((await page.locator("#set-concurrent").inputValue()) === "9", "U5: alan 9 yazildi (yanit gelmeden)");
+    await page.waitForTimeout(1800);
+    check(
+      (await page.locator("#set-concurrent").inputValue()) === "9",
+      "U5: gec gelen yanit kirli alani ezmedi (9 kaldi)",
+    );
+    check(
+      (await page.locator("#set-connections").inputValue()) === "8",
+      "U5: dokunulmamis alan yanittan geldi (8)",
+    );
+    await page.evaluate(() => {
+      window.__hydraMock.delayMs = null;
+    });
 
     // --- 6e2. yt-dlp güncelleme kontrolü ----------------------------------
     await page.click("#check-ytdlp");
@@ -1886,6 +1921,9 @@ export async function check() {
       timeout: 10_000,
     });
     ok("tur filtresi Torrent: yalniz 2 torrent kaydi");
+    check((await page.locator("#count-all").textContent()).trim() === "2", "U7: tur filtresi 'Tumu' sayacini daraltti (2)");
+    check((await page.locator("#count-active").textContent()).trim() === "1", "U7: tur filtresi 'Aktif' sayacini daraltti (1)");
+    check((await page.locator("#count-done").textContent()).trim() === "1", "U7: tur filtresi 'Biten' sayacini daraltti (1)");
     await page.selectOption("#kind-filter", "media");
     await page.waitForFunction(() => document.querySelectorAll("#list .row").length === 1, null, {
       timeout: 10_000,
@@ -1972,6 +2010,31 @@ export async function check() {
     check(liveMeta.includes("2027"), `canli kayit baslama zamanini gosterdi`);
     check(liveMeta.includes("1/4"), `segment ozeti canli guncellendi ('${liveMeta.replace(/\s+/g, " ").slice(0, 120)}')`);
     check(liveMeta.includes("477 MB"), "boyut canli guncellendi (500.000.000 bayt = 477 MB)");
+
+    // U8: `end` dahil — bir bayt eksik parça tamamlanmış sayılmaz.
+    await page.evaluate(() => {
+      const items = window.__hydraMock.downloads.map((i) => ({ ...i }));
+      const it = items.find((i) => i.id === "dl-http-1");
+      it.segments = it.segments.map((s, idx) =>
+        idx === 0 ? { ...s, done: s.end - s.start } : s,
+      );
+      window.__hydraMock.pushCustom(items);
+    });
+    await page.waitForFunction(
+      () => (document.querySelector("#detail-meta")?.textContent ?? "").includes("0/4"),
+      null,
+      { timeout: 10_000 },
+    );
+    check(true, "U8: bir bayt eksik parca tamam sayilmadi (0/4)");
+    await page.evaluate(() => {
+      window.__hydraMock.pushList();
+    });
+    await page.waitForFunction(
+      () => (document.querySelector("#detail-meta")?.textContent ?? "").includes("1/4"),
+      null,
+      { timeout: 10_000 },
+    );
+    check(true, "U8: tam parca tamam sayildi (1/4)");
 
     // Durum completed olunca eylemler de canli degisir.
     await page.evaluate(() => {

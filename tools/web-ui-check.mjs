@@ -95,6 +95,7 @@ async function mockApi(
     torrentFilesMode = "ok",
     settingsUnauthorized = false,
     settingsDelayMs = 0,
+    probeMode = "torrent",
   },
 ) {
   let installed = available;
@@ -195,19 +196,38 @@ async function mockApi(
   await page.route("**/probe", (route) =>
     route.fulfill({
       ...JSON_OK,
-      body: JSON.stringify({
-        ok: true,
-        url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=arsiv-2026",
-        finalUrl: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=arsiv-2026",
-        kind: "torrent",
-        title: "arsiv-2026",
-        filename: "arsiv-2026",
-        resumable: true,
-        needsYtdlp: false,
-        formats: [],
-        candidates: [],
-        warnings: [],
-      }),
+      body: JSON.stringify(
+        probeMode === "hls"
+          ? {
+              ok: true,
+              url: "https://cdn.example.com/master.m3u8",
+              finalUrl: "https://cdn.example.com/master.m3u8",
+              kind: "hls",
+              title: "master",
+              filename: "master.mp4",
+              resumable: true,
+              needsYtdlp: false,
+              formats: [
+                { id: "https://cdn.example.com/1080/index.m3u8", label: "1080p", ext: "m3u8" },
+                { id: "https://cdn.example.com/720/index.m3u8", label: "720p", ext: "m3u8" },
+              ],
+              candidates: [],
+              warnings: [],
+            }
+          : {
+              ok: true,
+              url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=arsiv-2026",
+              finalUrl: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=arsiv-2026",
+              kind: "torrent",
+              title: "arsiv-2026",
+              filename: "arsiv-2026",
+              resumable: true,
+              needsYtdlp: false,
+              formats: [],
+              candidates: [],
+              warnings: [],
+            },
+      ),
     }),
   );
   await page.route("**/add", async (route) => {
@@ -525,6 +545,23 @@ try {
     await page.locator("#fileList .file-opt").nth(1).locator("input").uncheck();
     const summary2 = (await page.textContent("#fileSummary")).trim();
     check(summary2.includes("2/3"), `kısmi seçim özeti: ${summary2}`);
+
+    // U10: değişim listeyi yeniden üretmez — aynı düğümde odak korunur.
+    await page.locator("#fileList .file-opt").nth(1).locator("input").evaluate((el) => {
+      el.__hydraMark = "keep";
+      el.focus();
+    });
+    await page.keyboard.press("Space");
+    const focusKept = await page.evaluate(() => {
+      const active = document.activeElement;
+      return Boolean(active && active.__hydraMark === "keep" && active.isConnected);
+    });
+    check(focusKept, "U10: seçim değişiminde odak aynı checkbox'ta kaldı");
+    const summaryAll = (await page.textContent("#fileSummary")).trim();
+    check(summaryAll.includes("tümü"), `U10: özet yine doğru: ${summaryAll}`);
+    await page.keyboard.press("Space"); // geri al: 2/3
+    const summaryBack = (await page.textContent("#fileSummary")).trim();
+    check(summaryBack.includes("2/3"), `U10: geri alınınca özet 2/3: ${summaryBack}`);
     await page.screenshot({ path: path.join(SHOTS, "hydra-webui-torrent-dosyalar.png") });
 
     await page.click("#sheetAdd");
@@ -1007,6 +1044,40 @@ try {
     await page.waitForSelector("#settingsForm:not([hidden])", { timeout: 15000 });
     check(true, "B3 mobil: geciken ayarlar arkadan yüklendi");
     check(errors.length === 0, `B3 mobil konsol hatası yok (${errors.join(" | ")})`);
+    await page.close();
+  }
+
+  // 16) U3: web HLS varyantı `format` olarak gider, `media` bayrağı gitmez.
+  {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await mockApi(page, { available: true, probeMode: "hls" });
+    await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    await page.fill("#pasteUrl", "https://cdn.example.com/master.m3u8");
+    await page.press("#pasteUrl", "Enter");
+    await page.waitForSelector("#sheet:not([hidden])");
+    await page.waitForSelector("#formatList .opt", { timeout: 20000 });
+    const variant = page.locator(
+      '#formatList input[value="https://cdn.example.com/720/index.m3u8"]',
+    );
+    await page
+      .locator('#formatList .opt:has(input[value="https://cdn.example.com/720/index.m3u8"])')
+      .click();
+    check(await variant.isChecked(), "U3 web: 720p varyantı seçildi");
+    await page.click("#sheetAdd");
+    let addCall = null;
+    for (let i = 0; i < 40 && !addCall; i += 1) {
+      await page.waitForTimeout(100);
+      addCall = page.__calls?.addCalls?.[0] ?? null;
+    }
+    check(!!addCall, "U3 web: POST /add çağrısı gitti");
+    check(
+      addCall?.format === "https://cdn.example.com/720/index.m3u8",
+      `U3 web: varyant adresi format olarak gitti (${addCall?.format})`,
+    );
+    check(!("media" in (addCall ?? {})), "U3 web: media bayrağı gönderilmedi");
+    check(errors.length === 0, `U3 web konsol hatası yok (${errors.join(" | ")})`);
     await page.close();
   }
 } finally {

@@ -98,6 +98,39 @@ export function probeIsOpen(): boolean {
   return !probeSheet.hidden;
 }
 
+/**
+ * Dil değişiminde açık panelin dinamik metinlerini tazeler; format seçimi,
+ * dosya adı ve torrent dosya seçimi korunur (yalnız etiketler yeniden yazılır).
+ */
+export function refreshProbePanelTexts() {
+  if (probeSheet.hidden || !probeState) return;
+  const result = probeState;
+  if (!result.title) probeTitle.textContent = t("İndirme seçenekleri");
+  // Torrent listesi yüklendiyse özet orada yeniden yazıldı; tekrar üretme.
+  if (!(result.kind === "torrent" && probeFilesState === "loaded")) {
+    const bits: string[] = [];
+    if (result.size) bits.push(formatBytes(result.size));
+    if (result.kind) bits.push(kindLabel(result.kind));
+    if (result.resumable) bits.push(t("devam ettirilebilir"));
+    if (result.durationSecs) bits.push(formatDuration(result.durationSecs));
+    probeSummary.textContent = bits.join(" · ");
+    probeSummary.hidden = bits.length === 0;
+  }
+  const emptyHint = probeFormats.querySelector("p.hint");
+  if (emptyHint) {
+    emptyHint.textContent =
+      result.kind === "torrent"
+        ? t("Torrent tek parça olarak iner; hangi dosyaların ineceğini aşağıdan seçersin.")
+        : t("Bu bağlantı için kalite listesi yok; dosya olduğu gibi indirilecek.");
+  }
+  const summary = probeExtra.querySelector("details.candidates summary");
+  if (summary) summary.textContent = tt`Diğer kaynaklar (${result.candidates.length})`;
+  const ytdlpHint = probeExtra.querySelectorAll("p.hint:not(.warn)");
+  for (const el of ytdlpHint) {
+    if (result.needsYtdlp) el.textContent = t("Kalite listesi yt-dlp'den alındı.");
+  }
+}
+
 /** İnceleme panelindeki klasör alanını tazeler (alan yalan söylemesin). */
 export function syncProbeDir(value: string) {
   probeDir.value = value;
@@ -115,7 +148,7 @@ export function openProbe(result: ProbeResult, opener: HTMLElement | null = null
   const bits: string[] = [];
   if (result.size) bits.push(formatBytes(result.size));
   if (result.kind) bits.push(kindLabel(result.kind));
-  if (result.resumable) bits.push("devam ettirilebilir");
+  if (result.resumable) bits.push(t("devam ettirilebilir"));
   if (result.durationSecs) bits.push(formatDuration(result.durationSecs));
   probeSummary.textContent = bits.join(" · ");
   probeSummary.hidden = bits.length === 0;
@@ -133,11 +166,11 @@ export function openProbe(result: ProbeResult, opener: HTMLElement | null = null
   }
   if (rows.length === 0) {
     rows.push(
-      `<p class="hint">${
+      `<p class="hint">${escapeHtml(
         result.kind === "torrent"
-          ? "Torrent tek parça olarak iner; hangi dosyaların ineceğini aşağıdan seçersin."
-          : "Bu bağlantı için kalite listesi yok; dosya olduğu gibi indirilecek."
-      }</p>`,
+          ? t("Torrent tek parça olarak iner; hangi dosyaların ineceğini aşağıdan seçersin.")
+          : t("Bu bağlantı için kalite listesi yok; dosya olduğu gibi indirilecek."),
+      )}</p>`,
     );
   }
   probeFormats.innerHTML = rows.join("");
@@ -145,7 +178,7 @@ export function openProbe(result: ProbeResult, opener: HTMLElement | null = null
   const extra: string[] = [];
   if (result.candidates.length > 1) {
     extra.push(
-      `<details class="candidates"><summary>Diğer kaynaklar (${result.candidates.length})</summary>${result.candidates
+      `<details class="candidates"><summary>${escapeHtml(tt`Diğer kaynaklar (${result.candidates.length})`)}</summary>${result.candidates
         .map(
           (candidate) =>
             `<button type="button" class="candidate" data-candidate-url="${escapeAttr(candidate.url)}" data-candidate-kind="${escapeAttr(candidate.kind)}"><span>${escapeHtml(candidate.label)}</span><code title="${escapeAttr(candidate.url)}">${escapeHtml(shortenUrl(candidate.url))}</code></button>`,
@@ -157,7 +190,7 @@ export function openProbe(result: ProbeResult, opener: HTMLElement | null = null
     extra.push(`<p class="hint warn">${escapeHtml(warning)}</p>`);
   }
   if (result.needsYtdlp) {
-    extra.push(`<p class="hint">Kalite listesi yt-dlp'den alındı.</p>`);
+    extra.push(`<p class="hint">${escapeHtml(t("Kalite listesi yt-dlp'den alındı."))}</p>`);
   }
   probeExtra.innerHTML = extra.join("");
 
@@ -238,9 +271,9 @@ async function loadTorrentFiles(source: string, token: number) {
       const newTotal = listing.files.reduce((sum, f) => sum + f.length, 0);
       const bits: string[] = [];
       if (newTotal) bits.push(formatBytes(newTotal));
-      bits.push(`${listing.files.length} dosya`);
-      bits.push("torrent");
-      if (probeState.resumable) bits.push("devam ettirilebilir");
+      bits.push(tt`${listing.files.length} dosya`);
+      bits.push(t("torrent"));
+      if (probeState.resumable) bits.push(t("devam ettirilebilir"));
       probeSummary.textContent = bits.join(" · ");
       probeSummary.hidden = false;
       if (listing.name) probeTitle.textContent = listing.name;
@@ -302,7 +335,7 @@ export function initInspect(d: InspectDeps) {
           return;
         }
         if (probeFiles.every((f) => !f.included)) {
-          toast("En az bir dosya seçmelisin", "error");
+          toast(t("En az bir dosya seçmelisin"), "error");
           return;
         }
         files = selectedIndexes(probeFiles);

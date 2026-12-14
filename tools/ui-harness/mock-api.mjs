@@ -78,7 +78,7 @@ const DOWNLOADS = [
     totalBytes: 734003200,
     downloadedBytes: 268435456,
     segments: [
-      { index: 0, start: 0, end: 183500799, done: 183500799 },
+      { index: 0, start: 0, end: 183500799, done: 183500800 },
       { index: 1, start: 183500800, end: 367001599, done: 84934656 },
       { index: 2, start: 367001600, end: 550502399, done: 0 },
       { index: 3, start: 550502400, end: 734003199, done: 0 },
@@ -461,6 +461,10 @@ export const api = {
   getSettings: async () => {
     calls.getSettings += 1;
     await wait();
+    // U5: `window.__hydraMock.delayMs.getSettings` gecikmesiyle geç gelen
+    // yanıtın kirli alanı ezmediği denenir.
+    const extra = window.__hydraMock?.delayMs?.getSettings ?? 0;
+    if (extra > 0) await new Promise((resolve) => setTimeout(resolve, extra));
     return { ...SETTINGS };
   },
   saveSettings: async (settings) => {

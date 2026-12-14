@@ -20,6 +20,8 @@ import { formatBytes, formatUptime } from "./format";
 import { closeModal, openModal } from "./modal";
 import { toast } from "./toast";
 import { updateHooks } from "./updatestrip";
+import { refreshProbePanelTexts } from "./inspect";
+import { refreshOpenDetailTexts } from "./detail";
 
 export interface SettingsDeps {
   getSettings(): Settings | null;
@@ -92,6 +94,28 @@ const aboutInfo = $("#about-info");
 const stateInfo = $("#state-info");
 const languageSelect = $<HTMLSelectElement>("#set-language");
 
+/** U5: kullanıcının düzenlediği alanlar geç gelen async yanıtla ezilmez. */
+const dirtyFields = new Set<HTMLElement>();
+function markDirty(el: HTMLElement) {
+  dirtyFields.add(el);
+}
+const formFields: HTMLElement[] = [
+  setDir, languageSelect, setConcurrent, setConnections, setSpeed, setAutoResume,
+  setNotify, setUpdateCheck, setClipboardWatch, setScheduleStart, setScheduleEnd,
+  setProxy, setCapture, setCapturePort, captureUrl, setAsk, setHunter, setWeb,
+  setWebPort, setWebToken, setWebTls, setTorrent, webUrl, setYtdlp,
+];
+
+/** Dil uygula + açık panellerin dinamik metinlerini tazele (U11). */
+function applyLanguageAndRefresh(language: string) {
+  deps?.applyLanguage(language);
+  refreshYtdlpStatusText();
+  refreshUpdateCheckUi();
+  refreshWebTokenWarning();
+  refreshProbePanelTexts();
+  refreshOpenDetailTexts();
+}
+
 function formatCheckWhen(at: number): string {
   const date = new Date(at);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -135,48 +159,60 @@ function refreshUpdateCheckUi() {
   if (skipped) skippedVersionText.textContent = tt`Atlanan sürüm: ${skipped}`;
 }
 
-function bindSettingsForm(source: Settings, appInfo: AppInfo | null) {
-  setDir.value = source.downloadDir;
-  languageSelect.value = normalizeLanguage(source.language);
-  setConcurrent.value = String(source.maxConcurrent);
-  setConnections.value = String(source.connections);
-  setSpeed.value = String(source.speedLimitKbps);
-  setAutoResume.checked = source.autoResume;
-  setNotify.checked = source.notifyOnFinish;
-  setUpdateCheck.checked = source.updateCheck !== false;
-  setClipboardWatch.checked = Boolean(source.clipboardWatch);
-  setScheduleStart.value = source.scheduleStart ?? "";
-  setScheduleEnd.value = source.scheduleEnd ?? "";
-  setProxy.value = source.proxyUrl ?? "";
-  setCapture.checked = source.captureEnabled;
-  setCapturePort.value = String(source.capturePort);
-  captureUrl.value =
-    appInfo?.capture.url ?? `http://127.0.0.1:${source.capturePort}`;
-  setAsk.checked = source.askOnDownload;
-  setHunter.checked = source.hunterEnabled;
-  setWeb.checked = source.webEnabled;
-  setWebPort.value = String(source.webPort);
-  setWebToken.value = source.webToken;
-  setWebTls.checked = source.webTls;
+function bindSettingsForm(
+  source: Settings,
+  appInfo: AppInfo | null,
+  opts?: { preserveDirty?: boolean },
+) {
+  const preserve = opts?.preserveDirty === true;
+  const keep = (el: HTMLElement) => preserve && dirtyFields.has(el);
+  if (!keep(setDir)) setDir.value = source.downloadDir;
+  if (!keep(languageSelect)) languageSelect.value = normalizeLanguage(source.language);
+  if (!keep(setConcurrent)) setConcurrent.value = String(source.maxConcurrent);
+  if (!keep(setConnections)) setConnections.value = String(source.connections);
+  if (!keep(setSpeed)) setSpeed.value = String(source.speedLimitKbps);
+  if (!keep(setAutoResume)) setAutoResume.checked = source.autoResume;
+  if (!keep(setNotify)) setNotify.checked = source.notifyOnFinish;
+  if (!keep(setUpdateCheck)) setUpdateCheck.checked = source.updateCheck !== false;
+  if (!keep(setClipboardWatch)) setClipboardWatch.checked = Boolean(source.clipboardWatch);
+  if (!keep(setScheduleStart)) setScheduleStart.value = source.scheduleStart ?? "";
+  if (!keep(setScheduleEnd)) setScheduleEnd.value = source.scheduleEnd ?? "";
+  if (!keep(setProxy)) setProxy.value = source.proxyUrl ?? "";
+  if (!keep(setCapture)) setCapture.checked = source.captureEnabled;
+  if (!keep(setCapturePort)) setCapturePort.value = String(source.capturePort);
+  if (!keep(captureUrl) && !keep(setCapturePort) && !keep(setCapture)) {
+    captureUrl.value =
+      appInfo?.capture.url ?? `http://127.0.0.1:${source.capturePort}`;
+  }
+  if (!keep(setAsk)) setAsk.checked = source.askOnDownload;
+  if (!keep(setHunter)) setHunter.checked = source.hunterEnabled;
+  if (!keep(setWeb)) setWeb.checked = source.webEnabled;
+  if (!keep(setWebPort)) setWebPort.value = String(source.webPort);
+  if (!keep(setWebToken)) setWebToken.value = source.webToken;
+  if (!keep(setWebTls)) setWebTls.checked = source.webTls;
   refreshWebTokenWarning();
-  setTorrent.checked = source.torrentEnabled;
+  if (!keep(setTorrent)) setTorrent.checked = source.torrentEnabled;
   const web = appInfo?.web;
   const scheme = source.webTls ? "https" : "http";
-  webUrl.value = web?.url ?? `${scheme}://127.0.0.1:${source.webPort}`;
+  if (!keep(webUrl) && !keep(setWebPort) && !keep(setWebTls)) {
+    webUrl.value = web?.url ?? `${scheme}://127.0.0.1:${source.webPort}`;
+  }
   if (appInfo?.webQr) {
     webQr.src = appInfo.webQr;
     qrRow.hidden = false;
   } else {
     qrRow.hidden = true;
   }
-  setYtdlp.value = source.ytdlpPath;
+  if (!keep(setYtdlp)) setYtdlp.value = source.ytdlpPath;
   const availability = appInfo?.ytdlp;
   ytdlpStatus.textContent = availability?.available
-    ? `Bulundu: ${availability.path}${availability.version ? ` (v${availability.version})` : ""}`
-    : "yt-dlp bulunamadı — video indirmeleri için gerekli.";
+    ? availability.version
+      ? tt`Bulundu: ${availability.path ?? ""} (v${availability.version})`
+      : tt`Bulundu: ${availability.path ?? ""}`
+    : t("yt-dlp bulunamadı — video indirmeleri için gerekli.");
   ytdlpStatus.className = `hint ${availability?.available ? "ok" : "warn"}`;
   aboutInfo.textContent = appInfo
-    ? `Sürüm ${appInfo.version} · çalışma süresi ${formatUptime(appInfo.uptimeSecs)}`
+    ? tt`Sürüm ${appInfo.version} · çalışma süresi ${formatUptime(appInfo.uptimeSecs)}`
     : "";
   stateInfo.textContent = appInfo ? tt`Durum dosyası: ${appInfo.statePath}` : "";
   refreshUpdateCheckUi();
@@ -186,6 +222,7 @@ export async function openSettings(opener?: HTMLElement | null) {
   if (!deps) return;
   // Çekmece **hemen** açılır; alanlar veri gelince dolar. Böylece yavaş bir
   // arka uç çağrısı (ör. yt-dlp sürüm kontrolü) arayüzü kilitlemez.
+  dirtyFields.clear();
   const settings = deps.getSettings();
   const info = deps.getInfo();
   const hadData = Boolean(settings && info);
@@ -207,7 +244,7 @@ export async function openSettings(opener?: HTMLElement | null) {
     const [loaded, loadedInfo] = await Promise.all([api.getSettings(), api.appInfo()]);
     deps.setSettings(loaded);
     deps.setInfo(loadedInfo);
-    bindSettingsForm(loaded, loadedInfo);
+    bindSettingsForm(loaded, loadedInfo, { preserveDirty: true });
     deps.updateCapture(loadedInfo);
     deps.setFooterInfo(`Hydra DL v${loadedInfo.version} · ${loadedInfo.downloadDir}`);
   } catch (err) {
@@ -267,10 +304,11 @@ async function saveSettings() {
     deps.setSettings(saved);
     deps.applyClipboardWatch?.(Boolean(saved.clipboardWatch));
     // Dil değiştiyse arayüzü hemen uygula (yeniden başlatma gerekmesin).
-    deps.applyLanguage(saved.language);
+    applyLanguageAndRefresh(saved.language);
     await deps.loadInfo();
+    dirtyFields.clear();
     bindSettingsForm(saved, deps.getInfo());
-    toast("Ayarlar kaydedildi", "success");
+    toast(t("Ayarlar kaydedildi"), "success");
     closeSettings();
   } catch (err) {
     toast(String(err), "error");
@@ -282,8 +320,10 @@ export function refreshYtdlpStatusText() {
   const availability = deps?.getInfo()?.ytdlp;
   if (!availability) return;
   ytdlpStatus.textContent = availability.available
-    ? `Bulundu: ${availability.path}${availability.version ? ` (v${availability.version})` : ""}`
-    : "yt-dlp bulunamadı — video indirmeleri için gerekli.";
+    ? availability.version
+      ? tt`Bulundu: ${availability.path ?? ""} (v${availability.version})`
+      : tt`Bulundu: ${availability.path ?? ""}`
+    : t("yt-dlp bulunamadı — video indirmeleri için gerekli.");
   ytdlpStatus.className = `hint ${availability.available ? "ok" : "warn"}`;
 }
 
@@ -376,7 +416,7 @@ const SETTING_LABELS: Record<string, string> = {
 };
 
 function labelOf(key: string): string {
-  return SETTING_LABELS[key] ?? key;
+  return t(SETTING_LABELS[key] ?? key);
 }
 
 function setBackupStatus(message: string, tone: "" | "ok" | "warn" = "") {
@@ -388,8 +428,14 @@ function setBackupStatus(message: string, tone: "" | "ok" | "warn" = "") {
 export function initSettings(d: SettingsDeps) {
   deps = d;
 
+  // U5: alan bazlı kirli takibi — geç gelen yanıt yalnız temiz alanları doldurur.
+  for (const field of formFields) {
+    field.addEventListener("input", () => markDirty(field));
+    field.addEventListener("change", () => markDirty(field));
+  }
+
   // Seçim anında uygula (anında geri bildirim); kalıcı olması için Kaydet gerekir.
-  languageSelect.addEventListener("change", () => deps?.applyLanguage(languageSelect.value));
+  languageSelect.addEventListener("change", () => applyLanguageAndRefresh(languageSelect.value));
 
   checkUpdateNowBtn.addEventListener("click", async () => {
     checkUpdateNowBtn.disabled = true;
@@ -440,16 +486,17 @@ export function initSettings(d: SettingsDeps) {
     const bytes = new Uint8Array(6);
     crypto.getRandomValues(bytes);
     setWebToken.value = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    markDirty(setWebToken);
     refreshWebTokenWarning();
   });
 
   $("#copy-web").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(webUrl.value);
-      toast("Web adresi kopyalandı", "success");
+      toast(t("Web adresi kopyalandı"), "success");
     } catch {
       webUrl.select();
-      toast("Kopyalanamadı — elle seçip Ctrl+C kullan", "info");
+      toast(t("Kopyalanamadı — elle seçip Ctrl+C kullan"), "info");
     }
   });
 
@@ -461,10 +508,10 @@ export function initSettings(d: SettingsDeps) {
     try {
       const status = await api.installYtdlp();
       if (status.available) {
-        toast("yt-dlp kuruldu", "success");
+        toast(t("yt-dlp kuruldu"), "success");
         await deps.loadInfo();
         const s = deps.getSettings();
-        if (s) bindSettingsForm(s, deps.getInfo());
+        if (s) bindSettingsForm(s, deps.getInfo(), { preserveDirty: true });
       }
     } catch (err) {
       ytdlpInstallStatus.textContent = String(err);
@@ -478,7 +525,7 @@ export function initSettings(d: SettingsDeps) {
   checkYtdlpBtn.addEventListener("click", async () => {
     checkYtdlpBtn.disabled = true;
     updateYtdlpBtn.disabled = true;
-    ytdlpUpdateStatus.textContent = "Kontrol ediliyor…";
+    ytdlpUpdateStatus.textContent = t("Kontrol ediliyor…");
     ytdlpUpdateStatus.className = "hint";
     try {
       renderUpdateCheck(await api.checkYtdlpUpdate());
@@ -509,7 +556,7 @@ export function initSettings(d: SettingsDeps) {
         updateYtdlpBtn.hidden = true;
         await deps.loadInfo();
         const s = deps.getSettings();
-        if (s) bindSettingsForm(s, deps.getInfo());
+        if (s) bindSettingsForm(s, deps.getInfo(), { preserveDirty: true });
       }
     } catch (err) {
       ytdlpUpdateStatus.textContent = String(err);
@@ -525,7 +572,7 @@ export function initSettings(d: SettingsDeps) {
     notifyTestBtn.disabled = true;
     try {
       await api.notifyTest();
-      toast("Test bildirimi gönderildi", "success");
+      toast(t("Test bildirimi gönderildi"), "success");
     } catch (err) {
       toast(tt`Bildirim gönderilemedi: ${String(err)}`, "error");
     } finally {
@@ -540,16 +587,16 @@ export function initSettings(d: SettingsDeps) {
       const chosen = await save({
         defaultPath: `hydra-ayarlar-${new Date().toISOString().slice(0, 10)}.json`,
         filters: [{ name: "JSON", extensions: ["json"] }],
-        title: "Ayarları dışa aktar",
+        title: t("Ayarları dışa aktar"),
       });
       if (typeof chosen !== "string" || !chosen.trim()) {
-        setBackupStatus("Vazgeçildi.");
+        setBackupStatus(t("Vazgeçildi."));
         return;
       }
       const written = await api.exportSettingsTo(chosen, exportTokenBox.checked);
-      const withToken = exportTokenBox.checked ? " (erişim anahtarı dahil)" : "";
-      setBackupStatus(`Aktarıldı${withToken}: ${written}`, "ok");
-      toast("Ayarlar dışa aktarıldı", "success");
+      const withToken = exportTokenBox.checked ? t(" (erişim anahtarı dahil)") : "";
+      setBackupStatus(tt`Aktarıldı${withToken}: ${written}`, "ok");
+      toast(t("Ayarlar dışa aktarıldı"), "success");
     } catch (err) {
       setBackupStatus(String(err), "warn");
       toast(String(err), "error");
@@ -566,10 +613,10 @@ export function initSettings(d: SettingsDeps) {
       const chosen = await open({
         multiple: false,
         filters: [{ name: "JSON", extensions: ["json"] }],
-        title: "Ayar dosyası seç",
+        title: t("Ayar dosyası seç"),
       });
       if (typeof chosen !== "string" || !chosen.trim()) {
-        setBackupStatus("Vazgeçildi.");
+        setBackupStatus(t("Vazgeçildi."));
         return;
       }
       const report = await api.importSettingsFrom(chosen);
@@ -577,18 +624,19 @@ export function initSettings(d: SettingsDeps) {
       deps.setSettings(report.settings);
       deps.applyClipboardWatch?.(Boolean(report.settings.clipboardWatch));
       await deps.loadInfo();
+      dirtyFields.clear();
       bindSettingsForm(report.settings, deps.getInfo());
 
       const parts: string[] = [];
       if (report.changed.length > 0) {
-        parts.push(`${report.changed.length} ayar güncellendi (${report.changed.map(labelOf).join(", ")})`);
+        parts.push(tt`${report.changed.length} ayar güncellendi (${report.changed.map(labelOf).join(", ")})`);
       } else {
-        parts.push("Dosyadaki ayarlar zaten geçerliydi");
+        parts.push(t("Dosyadaki ayarlar zaten geçerliydi"));
       }
       if (report.warnings.length > 0) parts.push(report.warnings.join(" "));
       setBackupStatus(parts.join(" · "), report.warnings.length > 0 ? "warn" : "ok");
       toast(
-        report.changed.length > 0 ? "Ayarlar içe aktarıldı" : "Değişiklik yok",
+        report.changed.length > 0 ? t("Ayarlar içe aktarıldı") : t("Değişiklik yok"),
         report.warnings.length > 0 ? "info" : "success",
       );
     } catch (err) {
@@ -605,9 +653,12 @@ export function initSettings(d: SettingsDeps) {
         directory: true,
         multiple: false,
         defaultPath: setDir.value || undefined,
-        title: "İndirme klasörü seç",
+        title: t("İndirme klasörü seç"),
       });
-      if (typeof chosen === "string") setDir.value = chosen;
+      if (typeof chosen === "string") {
+        setDir.value = chosen;
+        markDirty(setDir);
+      }
     } catch (err) {
       toast(String(err), "error");
     }
@@ -616,10 +667,10 @@ export function initSettings(d: SettingsDeps) {
   $("#copy-capture").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(captureUrl.value);
-      toast("Adres kopyalandı", "success");
+      toast(t("Adres kopyalandı"), "success");
     } catch {
       captureUrl.select();
-      toast("Kopyalanamadı — elle seçip Ctrl+C kullan", "info");
+      toast(t("Kopyalanamadı — elle seçip Ctrl+C kullan"), "info");
     }
   });
 

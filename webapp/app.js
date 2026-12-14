@@ -1229,40 +1229,57 @@ function renderProbe(data, originalUrl) {
   }
 }
 
-/** Dosya listesini çizer; seçim değiştikçe özeti tazeler. */
+/** Dosya listesini çizer; seçim değiştikçe yalnız özeti tazeler (U10: odak korunur). */
 function renderFiles(files) {
   els.fileList.replaceChildren();
-  const draw = () => {
+  const drawSummary = () => {
     const picked = files.filter((file) => file.included);
     const total = picked.reduce((sum, file) => sum + file.length, 0);
     els.fileSummary.textContent =
       picked.length === files.length
-        ? `${files.length} dosya · ${formatBytes(total)} (tümü)`
-        : `${picked.length}/${files.length} dosya · ${formatBytes(total)} seçili`;
-    els.fileList.replaceChildren(
-      ...files.map((file) => {
-        const label = document.createElement("label");
-        label.className = `file-opt${file.included ? " is-on" : ""}`;
-        const box = document.createElement("input");
-        box.type = "checkbox";
-        box.checked = file.included;
-        const name = document.createElement("span");
-        name.className = "file-name";
-        name.textContent = file.path;
-        const size = document.createElement("span");
-        size.className = "file-size";
-        size.textContent = formatBytes(file.length);
-        box.addEventListener("change", () => {
-          file.included = box.checked;
-          label.classList.toggle("is-on", box.checked);
-          draw();
-        });
-        label.append(box, name, size);
-        return label;
-      }),
-    );
+        ? tt`${files.length} dosya · ${formatBytes(total)} (tümü)`
+        : tt`${picked.length}/${files.length} dosya · ${formatBytes(total)} seçili`;
   };
-  draw();
+  const labels = files.map((file) => {
+    const label = document.createElement("label");
+    label.className = `file-opt${file.included ? " is-on" : ""}`;
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = file.included;
+    const name = document.createElement("span");
+    name.className = "file-name";
+    name.textContent = file.path;
+    const size = document.createElement("span");
+    size.className = "file-size";
+    size.textContent = formatBytes(file.length);
+    box.addEventListener("change", () => {
+      file.included = box.checked;
+      label.classList.toggle("is-on", box.checked);
+      drawSummary();
+    });
+    label.append(box, name, size);
+    return label;
+  });
+  els.fileList.append(...labels);
+  drawSummary();
+}
+
+/** Toplu seçimde satırları yeniden üretmeden işaretleri tazeler (U10). */
+function syncFileRows(files) {
+  const rows = els.fileList.querySelectorAll(".file-opt");
+  files.forEach((file, index) => {
+    const label = rows[index];
+    if (!label) return;
+    const box = label.querySelector("input");
+    if (box) box.checked = file.included;
+    label.classList.toggle("is-on", file.included);
+  });
+  const picked = files.filter((file) => file.included);
+  const total = picked.reduce((sum, file) => sum + file.length, 0);
+  els.fileSummary.textContent =
+    picked.length === files.length
+      ? tt`${files.length} dosya · ${formatBytes(total)} (tümü)`
+      : tt`${picked.length}/${files.length} dosya · ${formatBytes(total)} seçili`;
 }
 
 /** Torrent dosya listesini sunucudan alır. */
@@ -1367,10 +1384,22 @@ async function addFromProbe() {
   const previous = button.textContent;
   button.textContent = "Ekleniyor…";
 
-  const body = {};
+  // Format gönderim kuralı masaüstü inspect.ts ile aynı (U3):
+  // HLS varyant adresi ve `dash:` önekli DASH temsili yerel motorla iner
+  // (`media` gitmez); yapay kimlikler ("direct"/"hls") gönderilmez.
+  let formatToSend;
   if (probe.format) {
+    if (data.kind === "dash") {
+      formatToSend = probe.format.startsWith("dash:") ? probe.format : undefined;
+    } else {
+      formatToSend =
+        probe.format !== "direct" && probe.format !== "hls" ? probe.format : undefined;
+    }
+  }
+  const body = {};
+  if (formatToSend) {
     body.url = data.url || probe.originalUrl;
-    body.format = probe.format;
+    body.format = formatToSend;
   } else if (probe.candidate) {
     body.url = probe.candidate;
   } else {
@@ -1393,8 +1422,13 @@ async function addFromProbe() {
   }
   if (files) body.files = files;
 
-  if (data.kind === "media" || data.needsYtdlp || probe.format) body.media = true;
-  else if (data.kind === "file") body.media = false;
+  // `media=true` yalnız yt-dlp medya türünde; HLS/DASH yerel yolda kalır.
+  const candidateKind =
+    probe.candidate && Array.isArray(data.candidates)
+      ? (data.candidates.find((c) => c.url === probe.candidate) || {}).kind
+      : undefined;
+  if (data.kind === "media" || candidateKind === "media") body.media = true;
+  else if (data.kind === "file" && !probe.candidate) body.media = false;
 
   try {
     const result = await api(ENDPOINTS.add, { method: "POST", body });
@@ -2082,7 +2116,8 @@ function bindSheet() {
     const files = state.probe && state.probe.files;
     if (!state.probe || state.probe.filesState !== "loaded" || !Array.isArray(files)) return;
     for (const file of files) file.included = value;
-    renderFiles(files);
+    if (els.fileList.querySelectorAll(".file-opt").length === files.length) syncFileRows(files);
+    else renderFiles(files);
   };
   if (els.filesAll) els.filesAll.addEventListener("click", () => setAll(true));
   if (els.filesNone) els.filesNone.addEventListener("click", () => setAll(false));

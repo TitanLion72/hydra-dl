@@ -547,4 +547,17 @@ export const EN = {
   "Atlanan sürüm gösterilecek — bir sonraki kontrolde şerit çıkar":
     "The skipped version will be shown — the strip appears on the next check",
 
+  // --- B5-TS dinamik metinler + a11y ---------------------------------------
+  "devam ettirilebilir": "resumable",
+  "Diğer kaynaklar (%1)": "Other sources (%1)",
+  "%1 dosya": "%1 files",
+  "Kaydı seç: %1": "Select record: %1",
+  "Ayrıntıları göster: %1": "Show details: %1",
+  "%1 aktif · %2/s": "%1 active · %2/s",
+  "Hydra DL — %1 indirme": "Hydra DL — %1 downloads",
+  "Bulundu: %1 (v%2)": "Found: %1 (v%2)",
+  "Bulundu: %1": "Found: %1",
+  "dil": "language",
+  " (erişim anahtarı dahil)": " (including access token)",
+
 };

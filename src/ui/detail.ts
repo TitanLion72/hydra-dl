@@ -88,7 +88,7 @@ function detailRows(item: Download): Array<[string, string, string]> {
   }
   if (item.segments.length > 0) {
     const doneCount = item.segments.filter(
-      (seg) => seg.end !== null && seg.done >= seg.end - seg.start,
+      (seg) => seg.end !== null && seg.done >= seg.end - seg.start + 1,
     ).length;
     rows.push(["segments", t("Parçalar"), `${doneCount}/${item.segments.length}`]);
   }
@@ -217,6 +217,12 @@ export function detailIsOpen(): boolean {
   return !detailPanel.hidden;
 }
 
+/** Dil değişiminde açık paneli saklı kayıtla yeniden boyar (seçim korunur). */
+export function refreshOpenDetailTexts() {
+  if (detailPanel.hidden || !detailItem) return;
+  paintDetail(detailItem, false);
+}
+
 $("#detail-close").addEventListener("click", closeDetail);
 
 async function runAction(fn: () => Promise<void>) {
@@ -274,7 +280,7 @@ detailApply.addEventListener("click", async () => {
   if (!id) return;
   const picked = detailSelection.filter((f) => f.included).map((f) => f.index);
   if (picked.length === 0) {
-    toast("En az bir dosya seçmelisin", "error");
+    toast(t("En az bir dosya seçmelisin"), "error");
     return;
   }
   detailApply.disabled = true;

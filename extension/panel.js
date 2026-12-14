@@ -243,8 +243,13 @@ function formatNote(format) {
 function renderFormats(probe) {
   el.formats.textContent = "";
   const formats = Array.isArray(probe && probe.formats) ? probe.formats.filter(Boolean) : [];
-  // Kalite listesi yalnız yt-dlp ile gelir; düz dosyada tek satır gösterilir.
-  const qualityList = probe && probe.needsYtdlp === true ? formats : [];
+  // Kalite listesi yt-dlp'de gelir; HLS/DASH'te probe'un kendi formatları
+  // (varyant adresleri / `dash:` temsilleri) aynen basılır (U3). Düz dosyada
+  // tek satır gösterilir.
+  const showFormats =
+    probe &&
+    (probe.needsYtdlp === true || probe.kind === "hls" || probe.kind === "dash");
+  const qualityList = showFormats ? formats : [];
 
   if (!qualityList.length) {
     state.selectedFormat = "";
@@ -588,9 +593,23 @@ async function submit() {
     cookie: state.cookie || undefined,
   };
 
-  // format yalnız gerçek bir yt-dlp kimliği varsa gönderilir; düz dosyada alan hiç konmaz.
-  if (probe && probe.needsYtdlp === true && state.selectedFormat) {
-    payload.format = state.selectedFormat;
+  // Format kuralı masaüstü inspect.ts ile aynı (U3): HLS varyant adresi ve
+  // `dash:` önekli temsil aynen gider; yapay kimlikler gönderilmez; yt-dlp
+  // kimlikleri yalnız needsYtdlp iken gider. Düz dosyada alan hiç konmaz.
+  if (probe && state.selectedFormat) {
+    if (probe.kind === "dash") {
+      if (state.selectedFormat.startsWith("dash:")) payload.format = state.selectedFormat;
+    } else if (probe.kind === "hls") {
+      if (state.selectedFormat !== "direct" && state.selectedFormat !== "hls") {
+        payload.format = state.selectedFormat;
+      }
+    } else if (
+      probe.needsYtdlp === true &&
+      state.selectedFormat !== "direct" &&
+      state.selectedFormat !== "hls"
+    ) {
+      payload.format = state.selectedFormat;
+    }
   }
   // media yalnız sunucu içeriği medya olarak sınıflandırdıysa gönderilir.
   if (probe && probe.kind === "media") {

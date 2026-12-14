@@ -210,8 +210,10 @@ export function updateRow(refs: RowRefs, item: Download, selection: ReadonlySet<
   refs.root.dataset.status = item.status;
   refs.root.classList.toggle("selected", picked);
   refs.pick.checked = picked;
+  refs.pick.setAttribute("aria-label", tt`Kaydı seç: ${item.filename}`);
   refs.name.textContent = item.filename;
   refs.name.title = item.filename;
+  refs.name.setAttribute("aria-label", tt`Ayrıntıları göster: ${item.filename}`);
 
   const mime =
     item.kind === "torrent"
@@ -297,14 +299,15 @@ export function updateRow(refs: RowRefs, item: Download, selection: ReadonlySet<
   refs.error.textContent = item.error ?? "";
   refs.error.hidden = !item.error;
 
-  const key = `${item.status}:${item.filePath ?? ""}:${item.torrentFiles?.length ?? 0}`;
+  const key = `${item.status}:${item.filePath ?? ""}:${item.torrentFiles?.length ?? 0}:${item.filename}:${lang}`;
   if (key !== refs.actionsKey) {
     refs.actionsKey = key;
     refs.actions.innerHTML = actionsFor(item)
-      .map(
-        (a) =>
-          `<button class="icon-only ${a.tone ?? ""}" data-action="${a.action}" title="${t(a.title)}" aria-label="${t(a.title)}"><svg viewBox="0 0 24 24">${a.icon}</svg></button>`,
-      )
+      .map((a) => {
+        const label = `${t(a.title)}: ${item.filename}`;
+        const esc = label.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+        return `<button class="icon-only ${a.tone ?? ""}" data-action="${a.action}" title="${t(a.title)}" aria-label="${esc}"><svg viewBox="0 0 24 24">${a.icon}</svg></button>`;
+      })
       .join("");
   }
 
