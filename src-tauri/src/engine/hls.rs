@@ -759,10 +759,118 @@ async fn fetch_segment_plain(
     }
 }
 
+/// Canlı oturum manifesi: her yazılan segment için bir JSON satırı
+/// (`{"i":index,"n":bayt,"u":url,"r":[baslangic,uzunluk]|null}`). Duraklat/
+/// devam ve süreç yeniden başlaması bu dosyadan `seen` kümesini ve sonraki
+/// yazma indeksini geri yükler (Faz A10) — VOD yolundaki "diskte varsa
+/// bitmiş say" deseninin canlı karşılığı. Manifest elle silinirse indeks
+/// diskteki `seg-*.part` dosyalarından ilerletilir (çakışma olmaz).
+const LIVE_MANIFEST: &str = "live-segments.jsonl";
+
+/// Bir segmentin canlı oturumdaki kimliği: (url, byte-range).
+type LiveKey = (String, Option<(u64, u64)>);
+
+fn live_key(segment: &HlsSegment) -> LiveKey {
+    (segment.url.clone(), segment.range)
+}
+
+/// Manifest satırını çözer — **saf**. Bozuk/yarım satır (crash anı) `None`.
+fn parse_live_manifest_line(line: &str) -> Option<(usize, u64, LiveKey)> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let index = value.get("i")?.as_u64()? as usize;
+    let len = value.get("n")?.as_u64()?;
+    let url = value.get("u")?.as_str()?.to_string();
+    let range = match value.get("r")? {
+        serde_json::Value::Null => None,
+        serde_json::Value::Array(pair) if pair.len() == 2 => {
+            Some((pair[0].as_u64()?, pair[1].as_u64()?))
+        }
+        _ => return None,
+    };
+    Some((index, len, (url, range)))
+}
+
+/// Yazılan segmenti manifestoya ekler (tek `write_all`; yarım satır
+/// okunurken yok sayılır ve indeks disk taramasıyla ilerletilir).
+async fn append_live_manifest(
+    parts_dir: &Path,
+    index: usize,
+    segment: &HlsSegment,
+    len: u64,
+) -> Result<(), HlsError> {
+    use tokio::io::AsyncWriteExt;
+    let (url, range) = live_key(segment);
+    let line = serde_json::json!({"i": index, "n": len, "u": url, "r": range});
+    let mut text = line.to_string();
+    text.push('\n');
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(parts_dir.join(LIVE_MANIFEST))
+        .await
+        .map_err(|e| HlsError::Message(format!("canlı kayıt tutulamadı: {e}")))?;
+    file.write_all(text.as_bytes())
+        .await
+        .map_err(|e| HlsError::Message(format!("canlı kayıt tutulamadı: {e}")))?;
+    Ok(())
+}
+
+/// Canlı oturum durumu: görülmüş segmentler + sonraki yazma indeksi +
+/// yazılan bayt toplamı.
+struct LiveSession {
+    seen: std::collections::HashSet<LiveKey>,
+    next_index: usize,
+    written_bytes: u64,
+}
+
+/// Oturumu manifestodan + diskteki segment dosyalarından geri yükler.
+/// Manifest girdisi olan dosya silindiyse birleştirmede açık hata verir
+/// (sessiz kayıp yerine) — parça dizini elle silinmedikçe oluşmaz.
+async fn load_live_session(parts_dir: &Path) -> LiveSession {
+    let mut seen: std::collections::HashSet<LiveKey> = std::collections::HashSet::new();
+    let mut next_index = 0usize;
+    if let Ok(text) = tokio::fs::read_to_string(parts_dir.join(LIVE_MANIFEST)).await {
+        for line in text.lines() {
+            if let Some((index, _len, key)) = parse_live_manifest_line(line) {
+                seen.insert(key);
+                next_index = next_index.max(index + 1);
+            }
+        }
+    }
+    // Rename edilmiş ama manifesto satırı yazılamadan (crash) kalmış
+    // segment indeksle çakışmasın diye disk de taranır.
+    let mut written_bytes = 0u64;
+    if let Ok(mut entries) = tokio::fs::read_dir(parts_dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(rest) = name
+                .strip_prefix("seg-")
+                .and_then(|s| s.strip_suffix(".part"))
+            else {
+                continue;
+            };
+            let Ok(index) = rest.parse::<usize>() else {
+                continue;
+            };
+            next_index = next_index.max(index + 1);
+            if let Ok(meta) = entry.metadata().await {
+                written_bytes += meta.len();
+            }
+        }
+    }
+    LiveSession {
+        seen,
+        next_index,
+        written_bytes,
+    }
+}
+
 /// Canli akis: playlist'i yoklar, yeni segmentleri geldikce indirir.
 ///
 /// Durma kosullari: ENDLIST goruldu, kullanici iptal etti, ya da guvenlik
 /// siniri (6 saat / 20 000 segment) asildi. Donen deger yazilan segment sayisi.
+/// Duraklat/devamda oturum durumu manifestodan sürer (Faz A10): aynı
+/// segment iki kez yazılmaz, yazma indeksi kaldığı yerden devam eder.
 #[allow(clippy::too_many_arguments)]
 async fn download_live(
     client: &Client,
@@ -777,12 +885,13 @@ async fn download_live(
     const POLL_INTERVAL: Duration = Duration::from_secs(2);
     /// Canli kaydin guvenlik siniri: 6 saat.
     const MAX_LIVE_SECONDS: u64 = 6 * 3600;
-    // Ayni segment tekrar indirilmesin: (url, aralik) kumesi.
-    let mut seen: std::collections::HashSet<(String, Option<(u64, u64)>)> =
-        std::collections::HashSet::new();
+    // Oturum durumu diskten sürer (Faz A10): devamda `seen` boş ve indeks
+    // sıfır başlamaz — pencere kaymışsa bile eski segmentler korunur.
+    let session = load_live_session(parts_dir).await;
+    let mut seen = session.seen;
     let mut keys: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
-    let mut index = 0usize;
-    let mut written_bytes = 0u64;
+    let mut index = session.next_index;
+    let mut written_bytes = session.written_bytes;
     let started = std::time::Instant::now();
 
     loop {
@@ -806,8 +915,26 @@ async fn download_live(
             continue;
         };
 
+        // fMP4 init parçası (VOD deseninde olduğu gibi, bir kez): devamda
+        // diskte varsa yeniden çekilmez.
+        if let Some(init) = &list.init {
+            let target = parts_dir.join("seg-init.part");
+            if tokio::fs::metadata(&target).await.is_err() {
+                let bytes = fetch_bytes(client, init, headers, Some(32 * 1024 * 1024))
+                    .await
+                    .map_err(HlsError::Message)?;
+                let temp = target.with_extension("tmp");
+                tokio::fs::write(&temp, &bytes)
+                    .await
+                    .map_err(|e| HlsError::Message(format!("init yazılamadı: {e}")))?;
+                tokio::fs::rename(&temp, &target)
+                    .await
+                    .map_err(|e| HlsError::Message(format!("init taşınamadı: {e}")))?;
+            }
+        }
+
         for segment in &list.segments {
-            let key = (segment.url.clone(), segment.range);
+            let key = live_key(segment);
             if !seen.insert(key) {
                 continue;
             }
@@ -838,6 +965,9 @@ async fn download_live(
             tokio::fs::rename(&temp, &target)
                 .await
                 .map_err(|e| HlsError::Message(format!("segment taşınamadı: {e}")))?;
+            // Oturumu kalıcı tut: devam bu segmenti yeniden yazmaz ve
+            // sonraki indeks bunun arkasından gelir (Faz A10).
+            append_live_manifest(parts_dir, index, segment, plain.len() as u64).await?;
             index += 1;
             written_bytes += plain.len() as u64;
             // Toplam bilinmiyor (canli): 0 gec, arayuz yuzde yerine bayt gosterir.
@@ -944,6 +1074,126 @@ mod tests {
         assert_eq!(&merged[16..32], &vec![2u8; 16][..], "sira korunmali (seg2)");
         assert_eq!(&merged[32..48], &vec![3u8; 16][..], "sira korunmali (seg3)");
         assert!(hits.load(Ordering::SeqCst) >= 3, "playlist yoklanmali");
+    }
+
+    /// Faz A10: manifest satırı gidiş-dönüşü ve bozuk satır reddi (saf).
+    #[test]
+    fn canli_manifesto_satiri_cozulur_bozuk_satir_atlanir() {
+        let line = r#"{"i":3,"n":128,"u":"https://x/seg4.ts","r":[100,50]}"#;
+        assert_eq!(
+            parse_live_manifest_line(line),
+            Some((3, 128, ("https://x/seg4.ts".to_string(), Some((100, 50)))))
+        );
+        let plain = r#"{"i":0,"n":16,"u":"https://x/a.ts","r":null}"#;
+        assert_eq!(
+            parse_live_manifest_line(plain),
+            Some((0, 16, ("https://x/a.ts".to_string(), None)))
+        );
+        assert_eq!(
+            parse_live_manifest_line("{\"i\":1,\"n\":"),
+            None,
+            "yarım satır atlanmalı"
+        );
+        assert_eq!(parse_live_manifest_line("{}"), None);
+        assert_eq!(parse_live_manifest_line(""), None);
+    }
+
+    /// Faz A10: canlı akışta duraklat/devam — ilk oturum A,B'yi yazdı,
+    /// playlist penceresi kaydı (A artık listede yok). Devam B'yi yeniden
+    /// yazmamalı ve C,D'yi 2,3 indekslerinden sürdürmeli; birleşen dosya
+    /// A,B,C,D olmalı (eski davranış B'yi 0'a yazıp A'yı kaybederdi).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn canli_devam_indeksi_cakistirmaz_ve_pencereyi_korur() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits_server = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let hits = hits_server.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let (body, content_type) = if path.ends_with(".m3u8") {
+                        let round = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                        // Tur 1: B; Tur 2: B,C; Tur 3: B,C,D + ENDLIST.
+                        let mut text = String::from("#EXTM3U\n#EXT-X-VERSION:3\n");
+                        let upto = (round + 1).min(4);
+                        for index in 2..=upto {
+                            text.push_str(&format!("#EXTINF:2.0,\nhttp://{addr}/seg{index}.ts\n"));
+                        }
+                        if round >= 3 {
+                            text.push_str("#EXT-X-ENDLIST\n");
+                        }
+                        (text, "application/vnd.apple.mpegurl")
+                    } else {
+                        let index = path
+                            .trim_start_matches("/seg")
+                            .trim_end_matches(".ts")
+                            .parse::<u8>()
+                            .unwrap_or(0);
+                        (String::from_utf8(vec![index; 16]).unwrap(), "video/mp2t")
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.write_all(body.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        // İlk oturum: A (seg1) index 0, B (seg2) index 1'e yazıldı.
+        let dir = tempfile::tempdir().unwrap();
+        let parts = dir.path().join("parts");
+        tokio::fs::create_dir_all(&parts).await.unwrap();
+        for (index, byte) in [(0usize, 1u8), (1usize, 2u8)] {
+            tokio::fs::write(part_path(&parts, index), vec![byte; 16])
+                .await
+                .unwrap();
+            let segment = HlsSegment {
+                url: format!("http://{addr}/seg{}.ts", index + 1),
+                key: None,
+                range: None,
+            };
+            append_live_manifest(&parts, index, &segment, 16)
+                .await
+                .unwrap();
+        }
+
+        let playlist_url = format!("http://{addr}/live.m3u8");
+        let client = crate::engine::http::build_client();
+        let cancel = CancelToken::new();
+        let limiter = RateLimiter::new(0);
+        let bytes = download_playlist(
+            &client,
+            &playlist_url,
+            RequestHeaders::default(),
+            &parts,
+            &cancel,
+            &limiter,
+            |_done, _total, _bytes| {},
+        )
+        .await
+        .expect("canli devam indirilmeli");
+
+        assert_eq!(bytes, 64, "A,B,C,D birlesmeli");
+        let merged = tokio::fs::read(parts.join("hls.part")).await.unwrap();
+        assert_eq!(
+            &merged[0..16],
+            &vec![1u8; 16][..],
+            "A ilk oturumdan korunmalı"
+        );
+        assert_eq!(&merged[16..32], &vec![2u8; 16][..], "B yeniden yazılmamalı");
+        assert_eq!(&merged[32..48], &vec![3u8; 16][..], "C index 2");
+        assert_eq!(&merged[48..64], &vec![4u8; 16][..], "D index 3");
     }
 
     const MASTER: &str = "#EXTM3U\n\

@@ -162,6 +162,17 @@ impl TorrentEngine {
         Ok(session)
     }
 
+    /// Handle'ı **kısa** kilit altında klonlar (Faz A8): motor çağrıları
+    /// (pause/unpause/update_only_files/delete) kilit dışında yapılır —
+    /// tek yavaş torrent öbür kontrolleri ve ticker'ı geciktirmesin.
+    async fn handle_of(&self, id: &str) -> Option<ManagedTorrentHandle> {
+        self.handles
+            .lock()
+            .await
+            .get(id)
+            .map(|entry| entry.handle.clone())
+    }
+
     /// Torrent'i indirmeden yalnizca dosya listesini getirir.
     ///
     /// `.torrent` kaynagi dogrudan cozulur; magnet'te metadata peer'lerden
@@ -345,9 +356,9 @@ impl TorrentEngine {
             .await
             .clone()
             .ok_or("Torrent oturumu kapalı")?;
-        let guard = self.handles.lock().await;
-        let entry = guard.get(id).ok_or("Torrent bulunamadı")?;
-        let mut files = files_of(&entry.handle)
+        // Kilit yalnız handle klonu için (Faz A8); motor çağrısı kilit dışında.
+        let handle = self.handle_of(id).await.ok_or("Torrent bulunamadı")?;
+        let mut files = files_of(&handle)
             .ok_or_else(|| "Torrent dosya listesi henüz hazır değil".to_string())?;
         apply_selection(&mut files, &selected)?;
         let wanted: HashSet<usize> = files
@@ -356,10 +367,9 @@ impl TorrentEngine {
             .map(|f| f.index)
             .collect();
         session
-            .update_only_files(&entry.handle, &wanted)
+            .update_only_files(&handle, &wanted)
             .await
             .map_err(|e| format!("Dosya seçimi uygulanamadı: {e}"))?;
-        drop(guard);
 
         let total = selected_total(&files);
         state.update_item(id, |item| {
@@ -378,13 +388,11 @@ impl TorrentEngine {
             .await
             .clone()
             .ok_or("Torrent oturumu kapalı")?;
-        let guard = self.handles.lock().await;
-        let entry = guard.get(id).ok_or("Torrent bulunamadı")?;
+        let handle = self.handle_of(id).await.ok_or("Torrent bulunamadı")?;
         session
-            .pause(&entry.handle)
+            .pause(&handle)
             .await
             .map_err(|e| format!("Duraklatılamadı: {e}"))?;
-        drop(guard);
         state.update_item(id, |item| {
             item.status = Status::Paused;
             item.speed_bps = 0;
@@ -399,13 +407,11 @@ impl TorrentEngine {
             .await
             .clone()
             .ok_or("Torrent oturumu kapalı")?;
-        let guard = self.handles.lock().await;
-        let entry = guard.get(id).ok_or("Torrent bulunamadı")?;
+        let handle = self.handle_of(id).await.ok_or("Torrent bulunamadı")?;
         session
-            .unpause(&entry.handle)
+            .unpause(&handle)
             .await
             .map_err(|e| format!("Devam ettirilemedi: {e}"))?;
-        drop(guard);
         state.update_item(id, |item| {
             item.status = Status::Downloading;
             item.error = None;
@@ -417,7 +423,9 @@ impl TorrentEngine {
         let Some(session) = self.session.lock().await.clone() else {
             return;
         };
-        if let Some(entry) = self.handles.lock().await.remove(id) {
+        // Önce kısa kilitle çıkar, motor silmesini kilit dışında yap (Faz A8).
+        let entry = self.handles.lock().await.remove(id);
+        if let Some(entry) = entry {
             if let Err(err) = session.delete(entry.id, delete_files).await {
                 eprintln!("[hydra] torrent silinemedi: {err}");
             }
@@ -431,8 +439,22 @@ impl TorrentEngine {
         let Some(session) = session else {
             return false;
         };
-        let ids: Vec<String> = self.handles.lock().await.keys().cloned().collect();
-        if ids.is_empty() {
+        // Handle anlık görüntüsü kısa kilitle (Faz A8): tur boyunca kilit
+        // tutulmaz; store yazımları ve yol çözümü kilit dışında yapılır.
+        let snapshot: Vec<(String, ManagedTorrentHandle, Option<PathBuf>)> = {
+            let guard = self.handles.lock().await;
+            guard
+                .iter()
+                .map(|(id, entry)| {
+                    (
+                        id.clone(),
+                        entry.handle.clone(),
+                        entry.resolved_path.clone(),
+                    )
+                })
+                .collect()
+        };
+        if snapshot.is_empty() {
             return false;
         }
 
@@ -449,13 +471,9 @@ impl TorrentEngine {
         let mut active = false;
         let mut finished_now: Vec<(String, PathBuf)> = Vec::new();
         let mut failed_now: Vec<(String, String, String)> = Vec::new();
-        {
-            let mut guard = self.handles.lock().await;
-            for id in &ids {
-                let Some(entry) = guard.get_mut(id) else {
-                    continue;
-                };
-                let stats = entry.handle.stats();
+        for (id, handle, resolved_snapshot) in &snapshot {
+            {
+                let stats = handle.stats();
                 let speed = stats
                     .live
                     .as_ref()
@@ -474,18 +492,26 @@ impl TorrentEngine {
                     active = true;
                 }
 
-                if finished && entry.resolved_path.is_none() {
-                    entry.resolved_path = resolve_completed_path(&entry.handle);
-                    if let Some(path) = entry.resolved_path.clone() {
-                        finished_now.push((id.clone(), path));
+                let mut resolved = resolved_snapshot.clone();
+                if finished && resolved.is_none() {
+                    resolved = resolve_completed_path(handle);
+                    if resolved.is_some() {
+                        // Çözülen yolu kısa kilitle geri yaz (turlar arası
+                        // yeniden çözüm + yinelenen bildirim olmasın).
+                        let mut guard = self.handles.lock().await;
+                        if let Some(entry) = guard.get_mut(id) {
+                            if entry.resolved_path.is_none() {
+                                entry.resolved_path = resolved.clone();
+                            } else {
+                                resolved = entry.resolved_path.clone();
+                            }
+                        }
+                        if let Some(path) = &resolved {
+                            finished_now.push((id.clone(), path.clone()));
+                        }
                     }
                 }
 
-                let resolved = entry.resolved_path.clone();
-                let status_now = {
-                    let item = state.item(id);
-                    item.map(|d| d.status)
-                };
                 state.update_item(id, |item| {
                     if item.total_bytes.is_none() {
                         item.total_bytes = total;
@@ -521,7 +547,6 @@ impl TorrentEngine {
                             item.downloaded_bytes = total;
                         }
                     } else if error.is_none() && state_live && item.status == Status::Queued {
-                        let _ = status_now;
                         item.status = Status::Downloading;
                     }
                 });

@@ -780,14 +780,17 @@ fn build_args(
     args
 }
 
-pub async fn run(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
+/// Media işçisi (Faz B5, A6 artığı): tüm kayıt yazımları nesil
+/// denetimlidir — duraklat→hızlı devam sonrası eski işçi yeni işçinin
+/// durumunu `update_item_if_current` ile ezemez.
+pub async fn run(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>, generation: u64) {
     let Some(item) = state.item(&id) else { return };
     if item.status != Status::Downloading {
         return;
     }
     let settings = state.settings();
     let Some(binary) = resolve(&state.app, &settings.ytdlp_path) else {
-        state.update_item(&id, |d| {
+        state.update_item_if_current(&id, generation, |d| {
             d.status = Status::Failed;
             d.error = Some("yt-dlp bulunamadi".into());
         });
@@ -835,7 +838,7 @@ pub async fn run(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(err) => {
-            state.update_item(&id, |d| {
+            state.update_item_if_current(&id, generation, |d| {
                 d.status = Status::Failed;
                 d.error = Some(format!("yt-dlp baslatilamadi: {err}"));
             });
@@ -850,6 +853,7 @@ pub async fn run(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
 
     let reader_state = state.clone();
     let reader_id = id.clone();
+    let reader_generation = generation;
     let reader = stdout.map(|stdout| {
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
@@ -858,7 +862,7 @@ pub async fn run(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
                     continue;
                 };
                 if let Some((downloaded, total, percent)) = parse_progress(payload) {
-                    reader_state.update_item(&reader_id, |d| {
+                    reader_state.update_item_if_current(&reader_id, reader_generation, |d| {
                         d.downloaded_bytes = downloaded;
                         if total.is_some() {
                             d.total_bytes = total;
@@ -914,7 +918,7 @@ pub async fn run(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
 
     if cancel.is_cancelled() {
         // Durumu komut (duraklat/iptal) belirledi; burada yalnizca hizi sifirla.
-        state.update_item(&id, |d| d.speed_bps = 0);
+        state.update_item_if_current(&id, generation, |d| d.speed_bps = 0);
         state.persist();
         state.emit_downloads();
         return;
@@ -934,7 +938,7 @@ pub async fn run(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
                 .unwrap_or("yt-dlp hatasi")
                 .to_string()
         };
-        state.update_item(&id, |d| {
+        state.update_item_if_current(&id, generation, |d| {
             d.status = Status::Failed;
             d.speed_bps = 0;
             d.error = Some(detail);
@@ -956,7 +960,7 @@ pub async fn run(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
         .or_else(|| newest_file_in(&item.dir, started_at));
 
     let Some(path) = path else {
-        state.update_item(&id, |d| {
+        state.update_item_if_current(&id, generation, |d| {
             d.status = Status::Failed;
             d.error = Some("yt-dlp bitti ama olusan dosya bulunamadi".into());
         });
@@ -993,7 +997,7 @@ pub async fn run(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
         .to_string();
     let _ = tokio::fs::remove_dir_all(&parts).await;
 
-    state.update_item(&id, |d| {
+    state.update_item_if_current(&id, generation, |d| {
         d.status = Status::Completed;
         d.filename = filename.clone();
         d.total_bytes = Some(size);
@@ -1058,6 +1062,28 @@ fn newest_file_in(dir: &Path, since: std::time::SystemTime) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Faz B5 (A6 artığı): işçi yazımları nesil denetimli olmalı —
+    /// dosyada çıplak `update_item(&` kalırsa eski işçi yeni işçiyi ezebilir.
+    #[test]
+    fn isci_yazimlari_nesil_denetimli() {
+        let src = include_str!("ytdlp.rs");
+        assert!(
+            src.contains("update_item_if_current(&id, generation"),
+            "run() nesil denetimli yazim kullanmali"
+        );
+        assert!(
+            src.contains("update_item_if_current(&reader_id, reader_generation"),
+            "ilerleme okuyucusu da nesil denetimli olmali"
+        );
+        // İğneler bölünerek yazılır: testin kendi metni de dosyada.
+        let bare = concat!(".update_item(&", "id,");
+        let bare_reader = concat!(".update_item(&", "reader_id,");
+        assert!(
+            !src.contains(bare) && !src.contains(bare_reader),
+            "ciplak update_item kalmamali"
+        );
+    }
 
     #[test]
     fn surum_onbellegi_yola_gore_calisir() {

@@ -501,19 +501,17 @@ async fn put_settings(
     let previous = state.settings();
     match manager::save_settings(&state, settings) {
         Ok(saved) => {
-            if web_restart_needed(&previous, &saved) {
-                if let Err(err) = restart_web(&state, &saved).await {
-                    return error_response(StatusCode::CONFLICT, err);
-                }
-            }
-            if previous.capture_enabled != saved.capture_enabled
-                || previous.capture_port != saved.capture_port
-            {
-                if let Err(err) =
-                    crate::capture::restart(&state, saved.capture_enabled, saved.capture_port).await
-                {
-                    return error_response(StatusCode::CONFLICT, err);
-                }
+            // Kayıt senkron doğrulandı (Faz A7); sunucu yeniden başlatma
+            // başarısızsa eski ayarlara geri al ve çakışmayı bildir.
+            if let Err(err) = manager::restart_for_settings(&state, &previous, &saved).await {
+                let note = match manager::rollback_settings(&state, &previous).await {
+                    Ok(_) => "eski ayarlar geri yüklendi".to_string(),
+                    Err(rb) => format!("geri alma da başarısız: {rb}"),
+                };
+                return error_response(
+                    StatusCode::CONFLICT,
+                    format!("Sunucu yeniden başlatılamadı; {note}: {err}"),
+                );
             }
             Json(saved).into_response()
         }

@@ -376,6 +376,38 @@ pub struct AppState {
     pub torrent: crate::torrent::TorrentEngine,
 }
 
+/// Kritik kayıt (Faz A7): `save_sync` ile yazıp diskteki anlığı bellekle
+/// doğrular. Yazıcı thread'i disk hatasını yalnız logladığı için
+/// `save_sync` tek başına yetmez; doğrulama yazılamaz dizinde hatayı yüzeye
+/// taşır. **Store kilidi altında** çağrılmalıdır (çağıranlar kilidi tutar;
+/// `persist_critical` kilidi kendisi alır) — kilit altındayken başka kayıt
+/// araya giremez, disk anlığı bu çağrının anlığıyla karşılaştırılır.
+fn save_critical(store: &Store) -> Result<(), String> {
+    store
+        .save_sync()
+        .map_err(|e| format!("Durum kaydedilemedi: {e}"))?;
+    verify_state_on_disk(store)
+}
+
+/// Diskteki `downloads.json` anlığının bellekle aynı olduğunu doğrular
+/// (ayarlar + kayıtlar). Uyuşmazlık/yokluk = yazma başarısız sayılır.
+fn verify_state_on_disk(store: &Store) -> Result<(), String> {
+    let text = std::fs::read_to_string(store.state_path())
+        .map_err(|e| format!("Durum dosyası doğrulanamadı: {e}"))?;
+    let disk: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("Durum dosyası doğrulanamadı: {e}"))?;
+    let settings =
+        serde_json::to_value(&store.settings).map_err(|e| format!("Durum doğrulanamadı: {e}"))?;
+    let items =
+        serde_json::to_value(&store.items).map_err(|e| format!("Durum doğrulanamadı: {e}"))?;
+    if disk.get("settings") != Some(&settings) || disk.get("items") != Some(&items) {
+        return Err(
+            "Durum kaydedilemedi: diskteki kayıt bellekle uyuşmuyor (yazma doğrulanamadı)".into(),
+        );
+    }
+    Ok(())
+}
+
 impl AppState {
     pub fn new(app: AppHandle, mut store: Store) -> Arc<Self> {
         if store.settings.download_dir.as_os_str().is_empty() {
@@ -508,11 +540,24 @@ impl AppState {
         self.started.elapsed().as_secs()
     }
 
+    /// En-iyi-çaba kayıt: arka plan yolları (ticker, işçi bitişi) bunu
+    /// kullanır ve hata yalnız loglanır. Kullanıcı-görünür kritik işlemler
+    /// `persist_critical()` kullanır ve hatayı yüzeye taşır (Faz A7).
     pub fn persist(&self) {
         let store = self.store.lock().unwrap();
         if let Err(e) = store.save() {
             eprintln!("[hydra] durum kaydedilemedi: {e}");
         }
+    }
+
+    /// Kritik kullanıcı işlemi kaydı (Faz A7): senkron yazar ve hatayı
+    /// çağırana taşır. Arka plan ticker/worker kayıtları `persist()` ile
+    /// en-iyi-çaba kalır; ayar/ekle/duraklat/sil gibi işlemler bunu kullanır.
+    /// Performans notu: her kritik işlemde dosya yazımı + doğrulama beklenir
+    /// (kullanıcı etkileşimi sıklığında kabul edilebilir).
+    pub fn persist_critical(&self) -> Result<(), String> {
+        let store = self.store.lock().unwrap();
+        save_critical(&store)
     }
 
     /// Kuyruktaki en yeni sürüm yazılana kadar bekler (kapanış yolu:
@@ -622,8 +667,9 @@ impl AppState {
         self.worker_generation_seq.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    /// Bu nesil hâlâ kaydın güncel işçisi mi? (Faz A4, A6)
-    fn is_current_gen(&self, id: &str, generation: u64) -> bool {
+    /// Bu nesil hâlâ kaydın güncel işçisi mi? (Faz A4, A6; ytdlp işçisi de
+    /// aynı denetimi kullanır — Faz B5 A6 artığı.)
+    pub(crate) fn is_current_gen(&self, id: &str, generation: u64) -> bool {
         let current = self.worker_generations.lock().unwrap().get(id).copied();
         generation_is_current(current, generation)
     }
@@ -632,7 +678,7 @@ impl AppState {
     /// (duraklat → hızlı devam sonrası geç biten) yeni işçinin kaydını
     /// ezemez. Denetim ile yazım arasındaki yarış penceresi bilinçli
     /// olarak küçük tutulur: merkezi nokta burasıdır.
-    fn update_item_if_current<F: FnOnce(&mut Download)>(
+    pub(crate) fn update_item_if_current<F: FnOnce(&mut Download)>(
         &self,
         id: &str,
         generation: u64,
@@ -817,10 +863,16 @@ fn spawn_worker(state: Arc<AppState>, id: String) {
                 )
                 .await
             }
-            // Media işçisi ytdlp.rs'dedir; nesil denetimi kapsamı dışındadır
-            // (o dosya bu dilimde yasak). Bitiş temizliği yine nesille korunur.
+            // Media işçisi ytdlp.rs'dedir; yazımları nesil denetimlidir
+            // (Faz B5, A6 artığı — `update_item_if_current`).
             Some(Kind::Media) => {
-                crate::ytdlp::run(worker_state.clone(), task_id.clone(), worker_cancel).await
+                crate::ytdlp::run(
+                    worker_state.clone(),
+                    task_id.clone(),
+                    worker_cancel,
+                    generation,
+                )
+                .await
             }
             Some(Kind::Hls) => {
                 run_hls(
@@ -1762,7 +1814,16 @@ pub async fn add(
         let mut store = state.store.lock().unwrap();
         store.items.insert(0, item.clone());
         state.bump_snapshot();
-        let _ = store.save();
+        // Kritik kayıt (A7): yazılamazsa kaydı geri al — işçi hiç başlamadan
+        // hata kullanıcıya döner, listede hayalet kayıt kalmaz.
+        if let Err(err) = save_critical(&store) {
+            store.items.retain(|d| d.id != item.id);
+            state.bump_snapshot();
+            if let Err(rb) = save_critical(&store) {
+                eprintln!("[hydra] ekleme geri alması da yazılamadı: {rb}");
+            }
+            return Err(err);
+        }
     }
     state.emit_downloads();
     // startPaused kaydı Paused: schedule yalnız Queued terfi ettirir.
@@ -1931,7 +1992,15 @@ async fn add_torrent(
         let mut store = state.store.lock().unwrap();
         store.items.insert(0, item.clone());
         state.bump_snapshot();
-        let _ = store.save();
+        // Kritik kayıt (A7): yazılamazsa motor hiç başlamadan geri al.
+        if let Err(err) = save_critical(&store) {
+            store.items.retain(|d| d.id != item.id);
+            state.bump_snapshot();
+            if let Err(rb) = save_critical(&store) {
+                eprintln!("[hydra] torrent ekleme geri alması da yazılamadı: {rb}");
+            }
+            return Err(err);
+        }
     }
 
     if let Err(err) = state
@@ -1961,6 +2030,8 @@ async fn add_torrent(
                 let mut store = state.store.lock().unwrap();
                 store.items.retain(|d| d.id != item.id);
                 state.bump_snapshot();
+                // Hata yolunda en-iyi-çaba: asıl hata (yinelenen torrent)
+                // zaten kullanıcıya dönüyor; kayıt geri alma denemesi kalır.
                 let _ = store.save();
             }
             state.emit_downloads();
@@ -2051,23 +2122,25 @@ pub async fn pause(state: &Arc<AppState>, id: &str) -> Result<(), String> {
             return Err("Bu durumda duraklatılamaz".into());
         }
         state.torrent.pause(state, id).await?;
-        state.persist();
+        let saved = state.persist_critical();
         state.emit_downloads();
-        return Ok(());
+        return saved;
     }
-    let token = {
+    let (token, saved) = {
         let mut store = state.store.lock().unwrap();
         pause_item(&mut store, id)?;
         state.bump_snapshot();
-        let _ = store.save();
+        // Kritik kayıt (A7): hata yüzeye taşınır ama işçi yine de durdurulur
+        // (kullanıcının duraklatma isteği diskten bağımsız uygulanır).
+        let saved = save_critical(&store);
         drop(store);
-        state.cancel_token(id)
+        (state.cancel_token(id), saved)
     };
     if let Some(token) = token {
         token.cancel();
     }
     state.emit_downloads();
-    Ok(())
+    saved
 }
 
 /// Kapanışın **senkron** kısmı: kilidi kur, çalışan HTTP/HLS/DASH indirmelerini
@@ -2179,11 +2252,11 @@ pub async fn resume(state: &Arc<AppState>, id: &str) -> Result<(), String> {
             return Ok(());
         }
         state.torrent.resume(state, id).await?;
-        state.persist();
+        let saved = state.persist_critical();
         state.emit_downloads();
-        return Ok(());
+        return saved;
     }
-    {
+    let saved = {
         let mut store = state.store.lock().unwrap();
         let item = store.find_mut(id).ok_or("Indirme bulunamadi")?;
         match item.status {
@@ -2197,8 +2270,11 @@ pub async fn resume(state: &Arc<AppState>, id: &str) -> Result<(), String> {
             Status::Downloading => return Ok(()),
         }
         state.bump_snapshot();
-        let _ = store.save();
-    }
+        // Kritik kayıt (A7): yazılamazsa hata döner ve kuyruk ilerletilmez;
+        // bellek durumu geri alınabilir bir sonraki ticker kaydıyla kalır.
+        save_critical(&store)
+    };
+    saved?;
     state.emit_downloads();
     schedule(state);
     Ok(())
@@ -2207,7 +2283,7 @@ pub async fn resume(state: &Arc<AppState>, id: &str) -> Result<(), String> {
 pub async fn cancel(state: &Arc<AppState>, id: &str) -> Result<(), String> {
     let kind = state.item(id).map(|d| d.kind).ok_or("Indirme bulunamadi")?;
     if kind == Kind::Torrent {
-        {
+        let saved = {
             let mut store = state.store.lock().unwrap();
             let item = store.find_mut(id).ok_or("Indirme bulunamadi")?;
             if item.status == Status::Completed {
@@ -2217,13 +2293,14 @@ pub async fn cancel(state: &Arc<AppState>, id: &str) -> Result<(), String> {
             item.speed_bps = 0;
             item.finished_at = Some(now_ts());
             state.bump_snapshot();
-            let _ = store.save();
-        }
+            // Kritik kayıt (A7): hata saklanır, motor yine de kaldırılır.
+            save_critical(&store)
+        };
         state.torrent.remove(state, id, false).await;
         state.emit_downloads();
-        return Ok(());
+        return saved;
     }
-    let token = {
+    let (token, saved) = {
         let mut store = state.store.lock().unwrap();
         let item = store.find_mut(id).ok_or("Indirme bulunamadi")?;
         if item.status == Status::Completed {
@@ -2233,8 +2310,10 @@ pub async fn cancel(state: &Arc<AppState>, id: &str) -> Result<(), String> {
         item.speed_bps = 0;
         item.finished_at = Some(now_ts());
         state.bump_snapshot();
-        let _ = store.save();
-        state.cancel_token(id)
+        // Kritik kayıt (A7): hata saklanır, işçi/parçalar yine de temizlenir.
+        let saved = save_critical(&store);
+        let token = state.cancel_token(id);
+        (token, saved)
     };
     if let Some(token) = token {
         token.cancel();
@@ -2242,7 +2321,7 @@ pub async fn cancel(state: &Arc<AppState>, id: &str) -> Result<(), String> {
     let parts = state.parts_dir(id);
     http::remove_dir(&parts).await;
     state.emit_downloads();
-    Ok(())
+    saved
 }
 
 pub async fn remove(state: &Arc<AppState>, id: &str, delete_file: bool) -> Result<(), String> {
@@ -2257,13 +2336,15 @@ pub async fn remove(state: &Arc<AppState>, id: &str, delete_file: bool) -> Resul
         handle.cancel.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(5), handle.join).await;
     }
-    let item = {
+    let (item, saved) = {
         let mut store = state.store.lock().unwrap();
         let position = store.position(id).ok_or("Indirme bulunamadi")?;
         let item = store.items.remove(position);
         state.bump_snapshot();
-        let _ = store.save();
-        item
+        // Kritik kayıt (A7): hata saklanır; kayıt bellekten gittiği için
+        // parça/dosya temizliği yine de yapılır, hata sonda yüzeye taşınır.
+        let saved = save_critical(&store);
+        (item, saved)
     };
     state.progress.lock().unwrap().remove(id);
     http::remove_dir(&state.parts_dir(id)).await;
@@ -2274,7 +2355,7 @@ pub async fn remove(state: &Arc<AppState>, id: &str, delete_file: bool) -> Resul
     // Aksi hâlde `torrents/` klasörü her silinen torrent için bir dosya biriktirir.
     remove_uploaded_torrent(state, &item).await;
     state.emit_downloads();
-    Ok(())
+    saved
 }
 
 /// Yüklenen `.torrent` kopyasını siler — **yalnız** `torrents/` klasöründeyse.
@@ -2303,39 +2384,75 @@ async fn remove_uploaded_torrent(state: &Arc<AppState>, item: &Download) {
     let _ = tokio::fs::remove_file(&file).await;
 }
 
-pub fn clear_finished(state: &Arc<AppState>, delete_file: bool) {
-    let removed: Vec<Download> = {
-        let mut store = state.store.lock().unwrap();
-        let (finished, keep): (Vec<Download>, Vec<Download>) =
-            store.items.drain(..).partition(|d| {
-                matches!(
-                    d.status,
-                    Status::Completed | Status::Failed | Status::Cancelled
-                )
-            });
-        store.items = keep;
-        state.bump_snapshot();
-        let _ = store.save();
-        finished
+/// Temizlenecek durumlar — **saf** seçim (toplu temizlik ile tekil silme
+/// aynı prosedürü paylaşır, Faz A9; hangi durumların gideceği değişmedi).
+fn is_finished(status: Status) -> bool {
+    matches!(
+        status,
+        Status::Completed | Status::Failed | Status::Cancelled
+    )
+}
+
+/// Bitmiş kayıtların id'leri (store sırasıyla) — **saf**.
+fn finished_ids(store: &Store) -> Vec<String> {
+    store
+        .items
+        .iter()
+        .filter(|d| is_finished(d.status))
+        .map(|d| d.id.clone())
+        .collect()
+}
+
+/// Toplu temizlik (Faz A9): her kayıt tekil `remove` prosedüründen geçer —
+/// işçi iptali, torrent motor kaydı kaldırma, parça dizini ve (istenirse)
+/// dosya temizliği. Eskiden yalnız store'dan çıkarılıyordu; sahipsiz parça
+/// dizinleri ve yaşayan torrent motor kayıtları kalabiliyordu.
+///
+/// Dönüş: ilk kayıt hatası (diğer kayıtlar yine de temizlenir).
+pub async fn clear_finished(state: &Arc<AppState>, delete_file: bool) -> Result<(), String> {
+    let ids = {
+        let store = state.store.lock().unwrap();
+        finished_ids(&store)
     };
-    // Yüklenen `.torrent` kopyaları: kayıt silinince dosya da gitsin.
-    // `delete_file` false olsa bile bu kopya uygulamanın kendi deposudur.
-    if !removed.is_empty() {
-        let state = state.clone();
-        tauri::async_runtime::spawn(async move {
-            for item in removed {
-                if delete_file {
-                    let path = item
-                        .file_path
-                        .clone()
-                        .unwrap_or_else(|| item.dir.join(&item.filename));
-                    let _ = tokio::fs::remove_file(path).await;
-                }
-                remove_uploaded_torrent(&state, &item).await;
+    let mut first_err: Option<String> = None;
+    for id in ids {
+        // Seçim ile silme arasında kayıt dirilebilir (Failed → resume):
+        // güncel durumu yeniden denetle, bitmemişse dokunma.
+        let still_finished = state
+            .item(&id)
+            .map(|d| is_finished(d.status))
+            .unwrap_or(false);
+        if !still_finished {
+            continue;
+        }
+        if let Err(err) = remove(state, &id, delete_file).await {
+            if first_err.is_none() {
+                first_err = Some(err);
             }
-        });
+        }
     }
     state.emit_downloads();
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+/// Ayarı store'a uygulayıp kritik kayıtla kalıcılaştırır; yazma başarısızsa
+/// bellek ayarını geri alır ve eski ayarı yeniden yazmayı dener (Faz A7).
+/// Store kilidi altında çağrılır; `AppState` gerektirmediği için testte
+/// yazılamaz dizin senaryosu doğrudan koşulabilir.
+fn apply_settings_to_store(store: &mut Store, settings: Settings) -> Result<(), String> {
+    let previous = store.settings.clone();
+    store.settings = settings;
+    if let Err(err) = save_critical(store) {
+        store.settings = previous;
+        if let Err(rb) = save_critical(store) {
+            eprintln!("[hydra] ayar geri alması da yazılamadı: {rb}");
+        }
+        return Err(err);
+    }
+    Ok(())
 }
 
 pub fn save_settings(state: &Arc<AppState>, mut settings: Settings) -> Result<Settings, String> {
@@ -2347,9 +2464,11 @@ pub fn save_settings(state: &Arc<AppState>, mut settings: Settings) -> Result<Se
         .map_err(|e| format!("Klasor olusturulamadi: {e}"))?;
     {
         let mut store = state.store.lock().unwrap();
-        store.settings = settings.clone();
+        // Kritik kayıt (A7): yazılamazsa bellek ayarını geri al (sunucu
+        // yeniden başlatması hiç yapılmaz) ve eski ayarı yeniden yazmayı dene.
         // Ayar değişimi `Download[]` snapshot'ını değiştirmez: sürüm artmaz.
-        let _ = store.save();
+        apply_settings_to_store(&mut store, settings.clone())
+            .map_err(|e| format!("Ayarlar kaydedilemedi: {e}"))?;
     }
     state.limiter.set_limit(settings.speed_limit_bytes());
     // Proxy degistiyse yeni indirmeler yeni istemciyi kullanir.
@@ -2357,6 +2476,67 @@ pub fn save_settings(state: &Arc<AppState>, mut settings: Settings) -> Result<Se
     state.emit_downloads();
     schedule(state);
     Ok(settings)
+}
+
+/// Ayar değişiminde sunucuları yeniden başlatır (yakalama + web).
+/// Yalnız değişen alanlar için yeniden başlatma yapılır.
+pub async fn restart_for_settings(
+    state: &Arc<AppState>,
+    previous: &Settings,
+    saved: &Settings,
+) -> Result<(), String> {
+    if previous.capture_enabled != saved.capture_enabled
+        || previous.capture_port != saved.capture_port
+    {
+        crate::capture::restart(state, saved.capture_enabled, saved.capture_port).await?;
+    }
+    if crate::web::web_restart_needed(previous, saved) {
+        crate::web::restart_web(state, saved).await?;
+    }
+    Ok(())
+}
+
+/// Ayarları geri alır (Faz A7): eski ayarı kaydeder ve sunucuları eski
+/// değerlerle yeniden başlatmayı dener. Sunucu geri başlatması da
+/// başarısızsa hata metnine eklenir (kayıt geri alınmış sayılmaz —
+/// çağıran kullanıcıya her iki durumu da raporlar).
+pub async fn rollback_settings(
+    state: &Arc<AppState>,
+    previous: &Settings,
+) -> Result<Settings, String> {
+    let current = state.settings();
+    let restored = save_settings(state, previous.clone())?;
+    restart_for_settings(state, &current, &restored).await?;
+    Ok(restored)
+}
+
+/// Kayıt sonrası sunucu yeniden başlatma; başarısızsa eski ayarlara
+/// geri alma deneyi (Faz A7: yarı uygulanmış ayar kalmasın).
+async fn restart_or_rollback(
+    state: &Arc<AppState>,
+    previous: &Settings,
+    saved: &Settings,
+) -> Result<(), String> {
+    if let Err(err) = restart_for_settings(state, previous, saved).await {
+        return match rollback_settings(state, previous).await {
+            Ok(_) => Err(format!(
+                "Sunucu yeniden başlatılamadı; eski ayarlar geri yüklendi: {err}"
+            )),
+            Err(rb) => Err(format!(
+                "Sunucu yeniden başlatılamadı ({err}); geri alma da başarısız: {rb}"
+            )),
+        };
+    }
+    Ok(())
+}
+
+/// Ayar uygulama akışı (Faz A7): doğrula/normalize → senkron kaydet →
+/// sunucuları yeniden başlat; yeniden başlatma başarısızsa geri al.
+pub async fn apply_settings(state: &Arc<AppState>, settings: Settings) -> Result<Settings, String> {
+    let previous = state.settings();
+    let saved = save_settings(state, settings)?;
+    restart_or_rollback(state, &previous, &saved).await?;
+    Ok(saved)
 }
 
 /// İçe aktarılan ayar paketini uygular: doğrula → kaydet → sunucuları gerekiyorsa
@@ -2377,14 +2557,9 @@ pub async fn import_settings(
     let mut warnings = dir_warnings;
     warnings.extend(outcome.warnings);
 
-    if crate::web::web_restart_needed(&previous, &saved) {
-        crate::web::restart_web(state, &saved).await?;
-    }
-    if previous.capture_enabled != saved.capture_enabled
-        || previous.capture_port != saved.capture_port
-    {
-        crate::capture::restart(state, saved.capture_enabled, saved.capture_port).await?;
-    }
+    // Yeniden başlatma başarısızsa eski ayarlara geri al (Faz A7):
+    // kayıt tek başına kalıcılaşıp sunucu eski ayarlarla koşmasın.
+    restart_or_rollback(state, &previous, &saved).await?;
 
     Ok(crate::store::ImportReport {
         settings: saved,
@@ -3419,5 +3594,69 @@ mod tests {
         );
         assert!(!generation_is_current(None, 1), "kayi yoksa guncel yok");
         assert!(!generation_is_current(None, 0));
+    }
+
+    /// Faz A7: yazılamaz dizinde kritik kayıt hatayı yüzeye taşır;
+    /// `save_sync` tek başına yazıcı hatasını yuttuğu için doğrulama
+    /// (verify_state_on_disk) bunu yakalar.
+    #[test]
+    fn kritik_kayit_yazilamaz_dizinde_hata_doner() {
+        let dir = tempfile::tempdir().unwrap();
+        // base_dir yerine bir dosya: downloads.json bu yolun altına yazılamaz.
+        let file_base = dir.path().join("dosya");
+        std::fs::write(&file_base, b"x").unwrap();
+        let mut store = Store::load(&file_base);
+        let before = store.settings.max_concurrent;
+        let mut next = store.settings.clone();
+        next.max_concurrent = before + 3;
+        let err = apply_settings_to_store(&mut store, next).unwrap_err();
+        assert!(
+            err.contains("kaydedilemedi") || err.contains("doğrulanamadı"),
+            "hata: {err}"
+        );
+        assert_eq!(
+            store.settings.max_concurrent, before,
+            "yazılamayan ayar bellekte de geri alınmalı"
+        );
+    }
+
+    /// Faz A7: yazılabilir dizinde kritik kayıt başarılıdır ve diskte
+    /// yeni ayar okunur.
+    #[test]
+    fn kritik_kayit_yazilabilir_dizinde_ayar_kalicilasir() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path());
+        let mut next = store.settings.clone();
+        next.max_concurrent = 7;
+        apply_settings_to_store(&mut store, next).unwrap();
+        let reloaded = Store::load(dir.path());
+        assert_eq!(reloaded.settings.max_concurrent, 7);
+    }
+
+    /// Faz A9: toplu temizlik seçimi yalnız bitmiş durumları alır,
+    /// sıra korunur (tekil `remove` prosedürü bu id'lerden geçer).
+    #[test]
+    fn toplu_temizlik_yalniz_bitmisleri_secer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path());
+        let mut done = sample("done");
+        done.status = Status::Completed;
+        let mut failed = sample("failed");
+        failed.status = Status::Failed;
+        let mut cancelled = sample("cancelled");
+        cancelled.status = Status::Cancelled;
+        let mut running = sample("running");
+        running.status = Status::Downloading;
+        let mut paused = sample("paused");
+        paused.status = Status::Paused;
+        store.items = vec![done, running, failed, paused, cancelled];
+        assert_eq!(
+            finished_ids(&store),
+            vec![
+                "done".to_string(),
+                "failed".to_string(),
+                "cancelled".to_string()
+            ]
+        );
     }
 }

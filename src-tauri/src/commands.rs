@@ -154,8 +154,8 @@ pub async fn remove_download(
 }
 
 #[tauri::command]
-pub fn clear_finished(state: St<'_>, delete_files: Option<bool>) {
-    manager::clear_finished(state.inner(), delete_files.unwrap_or(false));
+pub async fn clear_finished(state: St<'_>, delete_files: Option<bool>) -> Result<(), String> {
+    manager::clear_finished(state.inner(), delete_files.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -165,17 +165,9 @@ pub fn get_settings(state: St<'_>) -> Settings {
 
 #[tauri::command]
 pub async fn save_settings(state: St<'_>, settings: Settings) -> Result<Settings, String> {
-    let previous = state.settings();
-    let saved = manager::save_settings(state.inner(), settings)?;
-    if previous.capture_enabled != saved.capture_enabled
-        || previous.capture_port != saved.capture_port
-    {
-        capture::restart(state.inner(), saved.capture_enabled, saved.capture_port).await?;
-    }
-    if web::web_restart_needed(&previous, &saved) {
-        web::restart_web(state.inner(), &saved).await?;
-    }
-    Ok(saved)
+    // Sıra (Faz A7): senkron kaydet → sunucuları yeniden başlat;
+    // yeniden başlatma başarısızsa eski ayarlar geri yüklenir.
+    manager::apply_settings(state.inner(), settings).await
 }
 
 #[tauri::command]
