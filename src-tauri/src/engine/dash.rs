@@ -422,7 +422,9 @@ mod tests {
     #[test]
     fn butce_sabiti_64_mib_olarak_sabitli() {
         assert_eq!(PENDING_BYTE_BUDGET, 64 * 1024 * 1024);
-        assert!(PENDING_BYTE_BUDGET > 0 && PENDING_BYTE_BUDGET <= MAX_SEGMENT_BYTES);
+        // Tek segment butceyi asarsa bile sistem kurulu kalmali (MAX_SEGMENT_BYTES >= butce);
+        // sabitler arasi iliski derleme zamaninda test amacli runtime assert yerine:
+        const _: () = assert!(PENDING_BYTE_BUDGET <= MAX_SEGMENT_BYTES);
     }
 
     #[test]

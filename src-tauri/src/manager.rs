@@ -258,9 +258,99 @@ fn generation_is_current(current: Option<u64>, generation: u64) -> bool {
     current == Some(generation)
 }
 
+/// Sürümlü paylaşılan sanitize snapshot önbelleği (Faz B2a, P2 düzeltmesi)
+/// — **saf/yalnız bellek**: `AppState` kurmadan test edilebilir.
+///
+/// Tüm çıkışlar (Tauri `downloads:changed`, komut listesi, web listesi, SSE,
+/// tray tooltip) tek `Arc<Vec<Download>>`'i paylaşır; istemci başına ayrı
+/// klon+sanitize+serileştirme yok. Sürüm, store kilidi **altında** artırılır
+/// (mutasyon noktaları `AppState::bump_snapshot` çağırır): böylece sürümü
+/// okuyup sonra store'u okuyan kurucu, içeriğinden **eski olmayan** bir
+/// sürümle etiketleyebilir. Fazla artırmak zararsız (önbellek bir kez
+/// yenilenir), az artırmak bayat snapshot demektir — mutasyon noktaları
+/// RETURN'de listelidir.
+///
+/// Kilit sıralaması: önbellek kilidi ile store kilidi **iç içe tutulmaz** —
+/// kurucu store'u okurken önbellek kilidini bırakmıştır; kurulum da store
+/// kilidi bırakıldıktan sonra yapılır. Deadlock yolu yok.
+pub struct SnapshotCache {
+    version: AtomicU64,
+    entry: Mutex<Option<Arc<CachedSnapshot>>>,
+}
+
+pub struct CachedSnapshot {
+    version: u64,
+    items: Arc<Vec<Download>>,
+    /// Aynı sürüm için tek serileştirme (SSE bunu paylaşır).
+    json: Mutex<Option<Arc<String>>>,
+}
+
+impl SnapshotCache {
+    fn new() -> Self {
+        Self {
+            version: AtomicU64::new(0),
+            entry: Mutex::new(None),
+        }
+    }
+
+    /// Mutasyon sonrası sürümü artırır (store kilidi altında çağrılır).
+    pub fn bump(&self) {
+        self.version.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::SeqCst)
+    }
+
+    /// Güncel sürümün önbellek girdisini döner; yoksa `build` ile bir kez
+    /// üretip kurar. Sürüm değişmediyse **aynı** `Arc` döner (ptr eşitliği).
+    fn get_or_build(&self, build: &dyn Fn() -> Vec<Download>) -> Arc<CachedSnapshot> {
+        // Sürüm, build'in store okumasından ÖNCE okunur: girdi bu sürümle
+        // etiketlenir; içerik daha yeniyse bir sonraki okuma yine kaçırır
+        // (güvenli yön). Tersi (bayat içeriği yeni sürümle etiketlemek)
+        // bu sırayla oluşamaz.
+        let version = self.version();
+        if let Some(entry) = self.entry.lock().unwrap().clone() {
+            if entry.version == version {
+                return entry;
+            }
+        }
+        let built = Arc::new(CachedSnapshot {
+            version,
+            items: Arc::new(build()),
+            json: Mutex::new(None),
+        });
+        let mut slot = self.entry.lock().unwrap();
+        match slot.as_ref() {
+            // Geç gelen bayat kurucu, yeni girdiyi ezemez.
+            Some(existing) if existing.version > version => existing.clone(),
+            Some(existing) if existing.version == version => existing.clone(),
+            _ => {
+                *slot = Some(built.clone());
+                built
+            }
+        }
+    }
+}
+
+impl CachedSnapshot {
+    /// Bu sürümün JSON'ı: ilk çağrıda bir kez serileştirilir, sonra paylaşılır.
+    pub fn json(&self) -> Arc<String> {
+        let mut slot = self.json.lock().unwrap();
+        if let Some(json) = slot.as_ref() {
+            return json.clone();
+        }
+        let json = Arc::new(serde_json::to_string(&*self.items).unwrap_or_else(|_| "[]".into()));
+        *slot = Some(json.clone());
+        json
+    }
+}
+
 pub struct AppState {
     pub app: AppHandle,
     pub store: Mutex<Store>,
+    /// Sürümlü paylaşılan sanitize snapshot (bkz. `SnapshotCache`).
+    snapshot_cache: SnapshotCache,
     handles: Mutex<HashMap<String, Handle>>,
     /// İndirme → güncel işçi nesli. Spawn, görevi başlatmadan **önce**
     /// buraya yazılır; böylece işçi ilk adımından itibaren kendi
@@ -298,6 +388,7 @@ impl AppState {
 
         Arc::new(Self {
             app,
+            snapshot_cache: SnapshotCache::new(),
             store: Mutex::new(store),
             handles: Mutex::new(HashMap::new()),
             worker_generations: Mutex::new(HashMap::new()),
@@ -321,8 +412,41 @@ impl AppState {
     /// API/olay çıkışı için sanitize edilmiş liste (çerez/ek başlık/proxy yok).
     /// `snapshot()` ham kalır (iç kullanım: worker'lar `item()` ile okur);
     /// disk kaydı daima orijinal kaydı yazar.
+    ///
+    /// Sürümlü önbellekten gelir: sürüm değişmediyse sanitize edilmiş
+    /// listenin yalnız dış `Vec` klonu yapılır (içerik bir kez üretilir).
+    /// Sıcak yollar `snapshot_shared()` kullanır.
     pub fn snapshot_for_api(&self) -> Vec<Download> {
-        crate::model::sanitized_list_for_api(&self.snapshot())
+        (*self.snapshot_shared()).clone()
+    }
+
+    /// Paylaşılan sanitize snapshot: sürüm değişmedikçe **aynı** `Arc`.
+    /// Tüm çıkışlar (emit, komutlar, web, SSE, tray) bunu paylaşır.
+    pub fn snapshot_shared(&self) -> Arc<Vec<Download>> {
+        self.snapshot_cache
+            .get_or_build(&|| {
+                crate::model::sanitized_list_for_api(&self.store.lock().unwrap().items)
+            })
+            .items
+            .clone()
+    }
+
+    /// `(sürüm, paylaşılan JSON)`: SSE sürüm değişmedikçe aynı JSON
+    /// string'ini yeniden kullanır (istemci başına serileştirme yok).
+    pub fn snapshot_json_shared(&self) -> (u64, Arc<String>) {
+        let entry = self.snapshot_cache.get_or_build(&|| {
+            crate::model::sanitized_list_for_api(&self.store.lock().unwrap().items)
+        });
+        (entry.version, entry.json())
+    }
+
+    /// Snapshot sürümünü artırır — **store kilidi altında**, mutasyondan
+    /// hemen sonra çağrılır (bkz. `SnapshotCache`). Mutasyon noktalarının
+    /// tam listesi: `update_item`, `sync_progress`, `schedule` terfisi,
+    /// ticker ilerleme turu, HTTP/HLS/DASH iptal kolları, ekle/sil/temizle,
+    /// pause/resume/cancel, kapanış işaretleme, açılışta kuyruk düzeltme.
+    fn bump_snapshot(&self) {
+        self.snapshot_cache.bump();
     }
 
     pub fn item(&self, id: &str) -> Option<Download> {
@@ -391,6 +515,13 @@ impl AppState {
         }
     }
 
+    /// Kuyruktaki en yeni sürüm yazılana kadar bekler (kapanış yolu:
+    /// `pause_http_for_shutdown` kilit bırakıldıktan sonra bunu çağırır —
+    /// yazıcı store kilidine dokunmadığı için kilit sırası güvenli).
+    pub fn flush_persist(&self) {
+        self.store.lock().unwrap().flush();
+    }
+
     /// Kapanış/kurulum yolunu kilitler: bundan sonra `schedule()` kuyruktan
     /// **hiç** iş başlatmaz. Bir kez açılır ve açık kalır (süreç kapanıyor).
     ///
@@ -426,8 +557,9 @@ impl AppState {
     }
 
     pub fn emit_downloads(&self) {
-        let items = self.snapshot_for_api();
-        let _ = self.app.emit(EVENT_DOWNLOADS, items);
+        // Tam `Download[]` sözleşmesi aynı; içerik paylaşılan önbellekten.
+        let items = self.snapshot_shared();
+        let _ = self.app.emit(EVENT_DOWNLOADS, &*items);
     }
 
     pub fn notice(&self, message: impl Into<String>, level: &str) {
@@ -476,6 +608,9 @@ impl AppState {
         match store.find_mut(id) {
             Some(item) => {
                 f(item);
+                // Merkezi mutasyon noktası (ytdlp/torrent/worker'lar):
+                // sürüm store kilidi altında artar.
+                self.bump_snapshot();
                 true
             }
             None => false,
@@ -543,6 +678,7 @@ impl AppState {
         } else {
             item.progress = None;
         }
+        self.bump_snapshot();
     }
 
     /// İşçi bitiş temizliği — **nesil sahipliğiyle**: yalnız kendi
@@ -636,6 +772,7 @@ pub fn schedule(state: &Arc<AppState>) {
         if ids.is_empty() {
             return;
         }
+        state.bump_snapshot();
         if let Err(e) = store.save() {
             eprintln!("[hydra] durum kaydedilemedi: {e}");
         }
@@ -857,6 +994,7 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>, ge
                     item.speed_bps = 0;
                     item.retry = None;
                 }
+                state.bump_snapshot();
                 let _ = store.save();
                 drop(store);
                 state.emit_downloads();
@@ -1045,6 +1183,7 @@ async fn run_hls(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>, gen
                 }
                 item.speed_bps = 0;
             }
+            state.bump_snapshot();
             let _ = store.save();
             drop(store);
             state.emit_downloads();
@@ -1188,6 +1327,7 @@ async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>, ge
                 }
                 item.speed_bps = 0;
             }
+            state.bump_snapshot();
             let _ = store.save();
             drop(store);
             state.emit_downloads();
@@ -1621,6 +1761,7 @@ pub async fn add(
     {
         let mut store = state.store.lock().unwrap();
         store.items.insert(0, item.clone());
+        state.bump_snapshot();
         let _ = store.save();
     }
     state.emit_downloads();
@@ -1789,6 +1930,7 @@ async fn add_torrent(
     {
         let mut store = state.store.lock().unwrap();
         store.items.insert(0, item.clone());
+        state.bump_snapshot();
         let _ = store.save();
     }
 
@@ -1818,6 +1960,7 @@ async fn add_torrent(
             {
                 let mut store = state.store.lock().unwrap();
                 store.items.retain(|d| d.id != item.id);
+                state.bump_snapshot();
                 let _ = store.save();
             }
             state.emit_downloads();
@@ -1915,6 +2058,7 @@ pub async fn pause(state: &Arc<AppState>, id: &str) -> Result<(), String> {
     let token = {
         let mut store = state.store.lock().unwrap();
         pause_item(&mut store, id)?;
+        state.bump_snapshot();
         let _ = store.save();
         drop(store);
         state.cancel_token(id)
@@ -1943,11 +2087,15 @@ pub fn pause_http_for_shutdown(state: &Arc<AppState>) {
     let released = {
         let mut store = state.store.lock().unwrap();
         let released = pause_for_shutdown(&mut store);
+        state.bump_snapshot();
         if let Err(e) = store.save() {
             eprintln!("[hydra] durum kaydedilemedi: {e}");
         }
         released
     };
+    // Kapanış garantisi (B2a): son sürümün yazılmasını bekle — süreç
+    // çıkmadan önce kayıt diskte olmalı (önceki senkron save'in karşılığı).
+    state.flush_persist();
 
     // 2) Çalışan işçileri durdur: kayıt `Queued` kalır (kullanıcı duraklatması
     //    değil), işçi sessizce döner (bkz. `run_http` iptal kontrolü) —
@@ -2048,6 +2196,7 @@ pub async fn resume(state: &Arc<AppState>, id: &str) -> Result<(), String> {
             Status::Completed => return Err("Zaten tamamlanmis".into()),
             Status::Downloading => return Ok(()),
         }
+        state.bump_snapshot();
         let _ = store.save();
     }
     state.emit_downloads();
@@ -2067,6 +2216,7 @@ pub async fn cancel(state: &Arc<AppState>, id: &str) -> Result<(), String> {
             item.status = Status::Cancelled;
             item.speed_bps = 0;
             item.finished_at = Some(now_ts());
+            state.bump_snapshot();
             let _ = store.save();
         }
         state.torrent.remove(state, id, false).await;
@@ -2082,6 +2232,7 @@ pub async fn cancel(state: &Arc<AppState>, id: &str) -> Result<(), String> {
         item.status = Status::Cancelled;
         item.speed_bps = 0;
         item.finished_at = Some(now_ts());
+        state.bump_snapshot();
         let _ = store.save();
         state.cancel_token(id)
     };
@@ -2110,6 +2261,7 @@ pub async fn remove(state: &Arc<AppState>, id: &str, delete_file: bool) -> Resul
         let mut store = state.store.lock().unwrap();
         let position = store.position(id).ok_or("Indirme bulunamadi")?;
         let item = store.items.remove(position);
+        state.bump_snapshot();
         let _ = store.save();
         item
     };
@@ -2162,6 +2314,7 @@ pub fn clear_finished(state: &Arc<AppState>, delete_file: bool) {
                 )
             });
         store.items = keep;
+        state.bump_snapshot();
         let _ = store.save();
         finished
     };
@@ -2195,6 +2348,7 @@ pub fn save_settings(state: &Arc<AppState>, mut settings: Settings) -> Result<Se
     {
         let mut store = state.store.lock().unwrap();
         store.settings = settings.clone();
+        // Ayar değişimi `Download[]` snapshot'ını değiştirmez: sürüm artmaz.
         let _ = store.save();
     }
     state.limiter.set_limit(settings.speed_limit_bytes());
@@ -2248,6 +2402,7 @@ pub fn resume_pending(state: &Arc<AppState>) {
                 item.status = Status::Paused;
             }
         }
+        state.bump_snapshot();
         let _ = store.save();
         drop(store);
         state.emit_downloads();
@@ -2405,6 +2560,11 @@ pub fn start_ticker(state: &Arc<AppState>) {
                         item.speed_bps = 0;
                     }
                 }
+                if active {
+                    // İlerleme/hız alanları her turda yazıldı: sürümü artır
+                    // (boştayken artırma — önbellek boş turda da geçerli kalsın).
+                    state.bump_snapshot();
+                }
                 if active && last_save.elapsed() >= Duration::from_secs(2) {
                     let _ = store.save();
                     last_save = Instant::now();
@@ -2416,7 +2576,9 @@ pub fn start_ticker(state: &Arc<AppState>) {
                 state.emit_downloads();
             }
             // Tray tooltip: aktif indirme + toplam hiz (her turda guncel).
-            let tooltip = crate::tray::tooltip_from_state("Hydra DL", &state.snapshot());
+            // Paylaşılan snapshot: tooltip alanları (durum/hız) sanitize'den
+            // etkilenmez; tam klon yerine önbellek paylaşılır.
+            let tooltip = crate::tray::tooltip_from_state("Hydra DL", &state.snapshot_shared());
             crate::tray::update_tooltip(&state.app, &tooltip);
             schedule(&state);
             promote_scheduled_torrents(&state).await;
@@ -2461,6 +2623,45 @@ mod tests {
             proxy_url: None,
             etag: None,
         }
+    }
+
+    /// Faz B2a: sürüm değişmedikçe aynı `Arc` (tek sanitize); değişince yeni
+    /// `Arc` ve yeni içerik. Önbellekte de sanitize uygulanır.
+    #[test]
+    fn snapshot_onbellegi_surum_degisince_ve_sanitize_ile_uretilir() {
+        use std::sync::atomic::AtomicUsize;
+        let cache = SnapshotCache::new();
+        let builds = AtomicUsize::new(0);
+        let mut item = sample("a");
+        item.cookie = Some("oturum=gizli".into());
+        item.extra_headers = Some(BTreeMap::from([("X-Gizli".into(), "v".into())]));
+        item.proxy_url = Some("http://127.0.0.1:8080".into());
+        let build = |builds: &AtomicUsize, item: &Download| {
+            builds.fetch_add(1, Ordering::SeqCst);
+            crate::model::sanitized_list_for_api(std::slice::from_ref(item))
+        };
+
+        let first = cache.get_or_build(&|| build(&builds, &item));
+        // Sanitize önbellek girdisinde de geçerli.
+        assert!(first.items[0].cookie.is_none(), "cookie önbellekte de yok");
+        assert!(first.items[0].extra_headers.is_none());
+        assert!(first.items[0].proxy_url.is_none());
+        assert_eq!(first.version, 0);
+        // İkinci çağrı: aynı Arc, build tekrar koşmadı.
+        let second = cache.get_or_build(&|| build(&builds, &item));
+        assert!(Arc::ptr_eq(&first, &second), "surum ayniysa ayni Arc");
+        assert_eq!(builds.load(Ordering::SeqCst), 1, "tek sanitize");
+        // JSON da paylaşılır (aynı Arc<String>).
+        assert!(Arc::ptr_eq(&first.json(), &first.json()));
+
+        // Sürüm artışı: yeni Arc + yeni içerik.
+        item.downloaded_bytes = 555;
+        cache.bump();
+        let third = cache.get_or_build(&|| build(&builds, &item));
+        assert!(!Arc::ptr_eq(&first, &third), "surum degisince yeni Arc");
+        assert_eq!(third.version, 1);
+        assert_eq!(third.items[0].downloaded_bytes, 555);
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -2772,7 +2973,7 @@ mod tests {
         let mut user_paused = sample("e");
         user_paused.status = Status::Paused;
         store.items = vec![running, queued, cancelled, torrent, user_paused];
-        store.save().unwrap();
+        store.save_sync().unwrap();
 
         let segment_before = store.items[0].segments.clone();
         let released = pause_for_shutdown(&mut store);
@@ -2826,7 +3027,7 @@ mod tests {
         );
 
         // Kapanistan sonraki acilisin gordugu durum: kalicilik da dogru.
-        store.save().unwrap();
+        store.save_sync().unwrap();
         let reloaded = Store::load(dir.path());
         assert_eq!(reloaded.items[0].status, Status::Queued);
         assert_eq!(reloaded.items[0].downloaded_bytes, 4096);
@@ -3008,7 +3209,7 @@ mod tests {
         item.status = Status::Downloading;
         item.file_path = None;
         store.items = vec![item];
-        store.save().unwrap();
+        store.save_sync().unwrap();
 
         let reloaded = Store::load(dir.path());
         assert_eq!(reloaded.items[0].dir, legacy, "kayitli klasor degismedi");

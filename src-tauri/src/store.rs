@@ -3,6 +3,8 @@
 use crate::model::{Download, Status};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 
 pub const STATE_VERSION: u32 = 1;
 
@@ -321,12 +323,124 @@ fn default_true() -> bool {
     true
 }
 
+/// Tek disk yazıcısına giden bir kayıt işi: artan sıra numarası + o anın
+/// JSON anlığı. Yazıcı arka arkaya gelenleri birleştirir (en yeni kazanır).
+struct WriteJob {
+    seq: u64,
+    json: String,
+}
+
+#[derive(Default)]
+struct WriterShared {
+    enqueued: u64,
+    written: u64,
+    /// Yazıcı kanalı kapatıp çıktı (Store düştü): flush artık beklemez.
+    closed: bool,
+}
+
+/// Sıralı tek disk yazıcısı (Faz B2a, P3 düzeltmesi): `save()` yalnız JSON
+/// anlığı üretip işi bu yazıcıya devreder; dosya yazma/rename STORE KİLİDİ
+/// DIŞINDA, tek thread'de ve coalesce edilerek yapılır.
+pub struct StoreWriter {
+    seq: AtomicU64,
+    tx: mpsc::Sender<WriteJob>,
+    shared: Arc<(Mutex<WriterShared>, Condvar)>,
+}
+
+impl std::fmt::Debug for StoreWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let enqueued = self.shared.0.lock().unwrap().enqueued;
+        f.debug_struct("StoreWriter")
+            .field("enqueued", &enqueued)
+            .finish_non_exhaustive()
+    }
+}
+
+/// JSON anlığını diske atomik yazar (önceki senkron `save()` gövdesi aynen):
+/// `<hedef>.tmp` → rename. Yazıcı thread'i ve senkron yedek yol bunu paylaşır.
+fn write_state_file(base_dir: &Path, state_path: &Path, json: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(base_dir)?;
+    let tmp = state_path.with_extension("json.tmp");
+    std::fs::write(&tmp, json)?;
+    // Windows'ta std::fs::rename hedefi degistirir (MOVEFILE_REPLACE_EXISTING).
+    std::fs::rename(&tmp, state_path)
+}
+
+impl StoreWriter {
+    fn start(base_dir: PathBuf, state_path: PathBuf) -> Arc<Self> {
+        let (tx, rx) = mpsc::channel::<WriteJob>();
+        let shared = Arc::new((Mutex::new(WriterShared::default()), Condvar::new()));
+        let thread_shared = shared.clone();
+        let thread_base = base_dir.clone();
+        let thread_path = state_path.clone();
+        std::thread::Builder::new()
+            .name("hydra-store-writer".into())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    // Coalesce: bekleyen işler varken yalnız en yeniyi yaz.
+                    let mut job = first;
+                    while let Ok(next) = rx.try_recv() {
+                        job = next;
+                    }
+                    // Sıra koruması: daha yenisi çoktan yazıldıysa bu iş
+                    // bayattır (kilit altında gönderim sırası korunur; bu
+                    // yalnız savunmadır).
+                    if thread_shared.0.lock().unwrap().written >= job.seq {
+                        continue;
+                    }
+                    match write_state_file(&thread_base, &thread_path, &job.json) {
+                        Ok(()) => {}
+                        Err(e) => {
+                            eprintln!("[hydra] durum kaydedilemedi: {e}");
+                        }
+                    }
+                    let (lock, cond) = &*thread_shared;
+                    let mut guard = lock.lock().unwrap();
+                    guard.written = guard.written.max(job.seq);
+                    cond.notify_all();
+                }
+                let (lock, cond) = &*thread_shared;
+                lock.lock().unwrap().closed = true;
+                cond.notify_all();
+            })
+            .expect("yazıcı thread'i açılamadı");
+        Arc::new(Self {
+            seq: AtomicU64::new(0),
+            tx,
+            shared,
+        })
+    }
+
+    /// İşi kuyruğa atar (dosya yazılmaz). Dönüş: sıra numarası.
+    /// Kanal kapalıysa (yazıcı öldü) `None` — çağıran senkron yedeğe düşer.
+    fn enqueue(&self, json: String) -> Option<u64> {
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let (lock, cond) = &*self.shared;
+            let mut guard = lock.lock().unwrap();
+            guard.enqueued = guard.enqueued.max(seq);
+            cond.notify_all();
+        }
+        self.tx.send(WriteJob { seq, json }).ok().map(|()| seq)
+    }
+
+    /// `target` sırasının (ya da daha yeninin) yazılmasını bekler.
+    fn wait_written(&self, target: u64) {
+        let (lock, cond) = &*self.shared;
+        let mut guard = lock.lock().unwrap();
+        while guard.written < target && !guard.closed {
+            guard = cond.wait(guard).unwrap();
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Store {
     pub items: Vec<Download>,
     pub settings: Settings,
     pub base_dir: PathBuf,
     state_path: PathBuf,
+    writer: Arc<StoreWriter>,
 }
 
 /// `downloads.json` icin yedek yolu (`downloads.json.bak`).
@@ -439,6 +553,7 @@ impl Store {
             items: loaded.items,
             settings: loaded.settings,
             base_dir: base_dir.to_path_buf(),
+            writer: StoreWriter::start(base_dir.to_path_buf(), state_path.clone()),
             state_path,
         };
         let _ = std::fs::create_dir_all(store.parts_root());
@@ -465,19 +580,55 @@ impl Store {
         self.base_dir.join("torrents")
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
+    /// Bu anın JSON anlığını üretir (yalnız bellek işi; dosya işi yok).
+    fn snapshot_json(&self) -> std::io::Result<String> {
         let payload = Persisted {
             version: STATE_VERSION,
             settings: self.settings.clone(),
             items: self.items.clone(),
         };
-        let json = serde_json::to_string_pretty(&payload)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        std::fs::create_dir_all(&self.base_dir)?;
-        let tmp = self.state_path.with_extension("json.tmp");
-        std::fs::write(&tmp, json)?;
-        // Windows'ta std::fs::rename hedefi degistirir (MOVEFILE_REPLACE_EXISTING).
-        std::fs::rename(&tmp, &self.state_path)
+        serde_json::to_string_pretty(&payload)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }
+
+    /// Durumu tek disk yazıcısına devreder (Faz B2a): kilit altında yalnız
+    /// JSON anlığı üretilir; yazma/rename yazıcı thread'inde, coalesce ile.
+    ///
+    /// En-iyi-çaba semantiği: çağıranların çoğu `let _ = store.save()`
+    /// desenindedir; yazma hatası yazıcıda loglanır. Yazıcı kanalı kapalıysa
+    /// (thread öldü) senkron yazmaya düşülür — eski garanti korunur.
+    /// Kapanış garantisi için `save_sync()` / `flush()` kullanın.
+    pub fn save(&self) -> std::io::Result<()> {
+        let json = self.snapshot_json()?;
+        match self.writer.enqueue(json.clone()) {
+            Some(_) => Ok(()),
+            None => write_state_file(&self.base_dir, &self.state_path, &json),
+        }
+    }
+
+    #[allow(dead_code)] // kapanış/test yolu: senkron kayıt API'si (B2a)
+    /// Senkron kayıt: kuyruğa atar ve **yazılana kadar bekler**. Kapanış
+    /// yolu bunu kullanır (son sürüm diskte olmadan süreç çıkamaz).
+    /// Yazıcı thread'i STORE kilidine hiç dokunmadığı için kilit altında
+    /// çağrılsa bile deadlock oluşturmaz; yine de kilit bırakıldıktan sonra
+    /// çağrılması önerilir (`flush()`).
+    pub fn save_sync(&self) -> std::io::Result<()> {
+        let json = self.snapshot_json()?;
+        match self.writer.enqueue(json.clone()) {
+            Some(seq) => {
+                self.writer.wait_written(seq);
+                Ok(())
+            }
+            None => write_state_file(&self.base_dir, &self.state_path, &json),
+        }
+    }
+
+    /// O ana kadar kuyruğa atılmış **en yeni** sürümün yazılmasını bekler.
+    /// Yeni `save()` çağrıları gelirse bekleme onların da yazılmasını
+    /// kapsayabilir (hedef, bekleme anındaki en yeni sıradır).
+    pub fn flush(&self) {
+        let target = self.writer.shared.0.lock().unwrap().enqueued;
+        self.writer.wait_written(target);
     }
 
     pub fn find(&self, id: &str) -> Option<&Download> {
@@ -584,7 +735,7 @@ mod tests {
         store.settings.download_dir = dir.path().join("indirilenler");
         store.settings.notify_on_finish = false;
         store.items.push(sample("a"));
-        store.save().unwrap();
+        store.save_sync().unwrap();
 
         let reloaded = Store::load(dir.path());
         assert_eq!(reloaded.settings.max_concurrent, 5);
@@ -614,7 +765,7 @@ mod tests {
         let mut item = sample("a");
         item.status = Status::Downloading;
         store.items.push(item);
-        store.save().unwrap();
+        store.save_sync().unwrap();
 
         let reloaded = Store::load(dir.path());
         assert_eq!(reloaded.items[0].status, Status::Queued);
@@ -664,7 +815,7 @@ mod tests {
             paused.clone(),
             queued.clone(),
         ];
-        store.save().unwrap();
+        store.save_sync().unwrap();
 
         let reloaded = Store::load(dir.path());
         assert_eq!(reloaded.items.len(), 4, "kayit sayisi korunmali");
@@ -700,13 +851,13 @@ mod tests {
         item.status = Status::Downloading;
         item.downloaded_bytes = 500;
         store.items.push(item);
-        store.save().unwrap();
+        store.save_sync().unwrap();
 
         for _ in 0..3 {
             let reloaded = Store::load(dir.path());
             assert_eq!(reloaded.items[0].status, Status::Queued);
             assert_eq!(reloaded.items[0].downloaded_bytes, 500);
-            reloaded.save().unwrap();
+            reloaded.save_sync().unwrap();
         }
     }
 
@@ -738,7 +889,7 @@ mod tests {
         );
 
         // Ilk save() bos durumu yazar; yedek bozulmadan kalmali.
-        store.save().unwrap();
+        store.save_sync().unwrap();
         let saved = std::fs::read_to_string(dir.path().join("downloads.json")).unwrap();
         assert!(
             !saved.contains("{bozuk"),
@@ -765,7 +916,7 @@ mod tests {
         // Gecerli dosya: kayit + yeniden yukleme, yedek yok.
         let mut store = Store::load(dir.path());
         store.items.push(sample("a"));
-        store.save().unwrap();
+        store.save_sync().unwrap();
         let reloaded = Store::load(dir.path());
         assert_eq!(reloaded.items.len(), 1, "gecerli kayit korunmali");
         assert!(
@@ -815,6 +966,48 @@ mod tests {
             "{eski-yedek",
             "onceki yedek kaybolmamali"
         );
+    }
+
+    /// Faz B2a: art arda hızlı `save()` çağrıları tek yazıcıda birleşir;
+    /// `flush()` sonrası dosyada **en yeni** durum olmalı.
+    #[test]
+    fn hizli_save_serisi_flush_sonrasi_en_yeni_durumu_yazar() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path());
+        store.items.push(sample("a"));
+        // max_concurrent yuklemede 1..=10'a kirpilir; aralik icinde kal.
+        for i in 0..8 {
+            store.settings.max_concurrent = 1 + i;
+            store.items[0].downloaded_bytes = i as u64;
+            store.save().unwrap();
+        }
+        store.flush();
+        let reloaded = Store::load(dir.path());
+        assert_eq!(
+            reloaded.settings.max_concurrent, 8,
+            "en yeni ayar yazilmali"
+        );
+        assert_eq!(
+            reloaded.items[0].downloaded_bytes, 7,
+            "en yeni kayit yazilmali (coalesce eskiyi ezmedi)"
+        );
+    }
+
+    /// Faz B2a: `save_sync()` beklemeli yazardır — hemen ardından okuyan
+    /// yeni bir `Store` en yeni durumu görür (kapanış garantisi).
+    #[test]
+    fn save_sync_bekler_ve_en_yeni_durum_diskte_olur() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path());
+        store.settings.max_concurrent = 7;
+        store.items.push(sample("a"));
+        store.save_sync().unwrap();
+        store.settings.max_concurrent = 9;
+        store.items[0].downloaded_bytes = 42;
+        store.save_sync().unwrap();
+        let reloaded = Store::load(dir.path());
+        assert_eq!(reloaded.settings.max_concurrent, 9);
+        assert_eq!(reloaded.items[0].downloaded_bytes, 42);
     }
 
     #[test]
@@ -954,7 +1147,7 @@ mod tests {
         let mut store = Store::load(dir.path());
         assert!(!store.settings.clipboard_watch, "varsayilan kapali");
         store.settings.clipboard_watch = true;
-        store.save().unwrap();
+        store.save_sync().unwrap();
         assert!(
             Store::load(dir.path()).settings.clipboard_watch,
             "acildiginda kalici"
@@ -966,7 +1159,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::load(dir.path());
         store.settings.update_check = false;
-        store.save().unwrap();
+        store.save_sync().unwrap();
         assert!(
             !Store::load(dir.path()).settings.update_check,
             "kapali kalici"

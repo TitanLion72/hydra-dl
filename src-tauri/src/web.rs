@@ -193,7 +193,8 @@ fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
 // ---------------------------------------------------------------------------
 
 async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let items = state.snapshot();
+    // Yalnız sayı gerekli: ham tam liste klonu yerine paylaşılan snapshot.
+    let items = state.snapshot_shared();
     // Tray gercekten kuruldu mu? (Windows'ta sessiz basarisizlik olmamali)
     let tray = state
         .app
@@ -221,15 +222,16 @@ async fn events(
     State(state): State<Arc<AppState>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let stream = async_stream::stream! {
-        let mut last = String::new();
+        // Faz B2a: sürümlü paylaşılan snapshot — sürüm değişmedikçe aynı
+        // JSON string'i (istemci başına sanitize + serileştirme yok).
+        let mut last_version = u64::MAX;
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         loop {
             tick.tick().await;
-            let items = state.snapshot_for_api();
-            let payload = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
-            if payload != last {
-                last = payload.clone();
-                yield Ok(Event::default().event("downloads").data(payload));
+            let (version, payload) = state.snapshot_json_shared();
+            if version != last_version {
+                last_version = version;
+                yield Ok(Event::default().event("downloads").data((*payload).clone()));
             } else {
                 yield Ok(Event::default().comment("ping"));
             }
