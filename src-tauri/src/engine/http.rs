@@ -1007,34 +1007,74 @@ async fn attempt_once(
     Ok(())
 }
 
-/// Parcalari tek dosyada birlestirir. Once `.hydra-tmp` dosyasina yazip
-/// yeniden adlandirir; yarim kalan birlestirme hedefi bozmaz. Yazma
-/// basarisiz olursa gecici dosya silinir (her denemede birikmesin).
+/// Parcalari tek dosyada birlestirir. Once kimlige ozgu gecici dosyaya
+/// (`<hedef>.<sahip>.hydra-tmp`) yazip yeniden adlandirir; yarim kalan
+/// birlestirme hedefi bozmaz. **Her hata yolunda** gecici dosya silinir
+/// (yazma, klasor kurma ve yeniden adlandirma hatalari dahil; Faz 0
+/// denetiminde rename-hatasi yolunda tmp kaldigi gorulmustu), parcalar
+/// ise korunur: kullanici "yeniden dene" ile devam edebilir.
+/// Üretim yolu `concat_parts_owned`'dır; bu sürüm yalnız testlerde yaşar.
+#[cfg(test)]
 pub async fn concat_parts(
     parts_dir: &Path,
     segments: &[Segment],
     target: &Path,
 ) -> Result<(), HttpError> {
-    let tmp = {
-        let mut name = target.as_os_str().to_os_string();
-        name.push(".hydra-tmp");
-        PathBuf::from(name)
-    };
+    // Sahip kimligi: parca klasoru `parts/<indirme-kimligi>` desenindedir;
+    // uyumsuz adlandirmalarda (testler gibi) klasor adi yeterince ozgudur.
+    let owner = parts_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("owner");
+    let tmp = util::temp_path_for(target, owner);
     if let Err(err) = write_parts_to(&tmp, parts_dir, segments).await {
-        // Yarim gecici dosya birakma: sonraki denemeler birikmesin.
         let _ = fs::remove_file(&tmp).await;
         return Err(err);
     }
 
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)
-            .await
-            .map_err(|e| HttpError::Io(e.to_string()))?;
+        if let Err(err) = fs::create_dir_all(parent).await {
+            let _ = fs::remove_file(&tmp).await;
+            return Err(HttpError::Io(err.to_string()));
+        }
     }
-    fs::rename(&tmp, target)
-        .await
-        .map_err(|e| HttpError::Io(format!("yeniden adlandirma: {e}")))?;
+    if let Err(err) = fs::rename(&tmp, target).await {
+        let _ = fs::remove_file(&tmp).await;
+        return Err(HttpError::Io(format!("yeniden adlandirma: {err}")));
+    }
     Ok(())
+}
+
+/// Hedef secimi + yayinlamayi tek adimda yapan birlestirme (Faz A4):
+/// gecici dosya **indirme kimligine** ozgudur
+/// (`<hedef>.<owner>.hydra-tmp`), hedef adi yazma **sonrasinda**
+/// `util::publish_unique_file` ile atomik sahiplenilir. Boylece ayni
+/// adli iki indirme ayni anda biterse ikincisi "ad (1).ext" alir;
+/// hicbir yayinlama digerinin hedefini ezmez, gecici dosyalar
+/// karismaz. Hata yolunda gecici dosya silinir, parcalar korunur;
+/// donen yol gercekten yayinlanan hedeftir.
+pub async fn concat_parts_owned(
+    parts_dir: &Path,
+    segments: &[Segment],
+    dir: &Path,
+    filename: &str,
+    owner: &str,
+) -> Result<PathBuf, HttpError> {
+    fs::create_dir_all(dir)
+        .await
+        .map_err(|e| HttpError::Io(e.to_string()))?;
+    let tmp = util::temp_path_for(&dir.join(filename), owner);
+    if let Err(err) = write_parts_to(&tmp, parts_dir, segments).await {
+        let _ = fs::remove_file(&tmp).await;
+        return Err(err);
+    }
+    match util::publish_unique_file(dir, filename, &tmp) {
+        Ok(published) => Ok(published),
+        Err(err) => {
+            let _ = fs::remove_file(&tmp).await;
+            Err(HttpError::Io(format!("yeniden adlandirma: {err}")))
+        }
+    }
 }
 
 /// Parcalari `tmp` dosyasina sirayla yazar ve diske indirir.
@@ -2087,6 +2127,46 @@ mod tests {
             .unwrap()
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.ends_with(".hydra-tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "gecici dosya kaldi: {leftovers:?}");
+    }
+
+    /// Ayni adli iki indirme ayni anda biterse hedefler cakismaz,
+    /// gecici dosyalar karismaz, hicbirinin verisi ezilmez (Faz A4).
+    #[tokio::test]
+    async fn ayni_adli_iki_birlestirme_cakismaz() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("cikti");
+        let segments = vec![Segment {
+            index: 0,
+            start: 0,
+            end: Some(2),
+            done: 3,
+        }];
+        let mut published = Vec::new();
+        for (id, content) in [("id-a", b"aaa" as &[u8]), ("id-b", b"bbb")] {
+            let parts = dir.path().join("parcalar").join(id);
+            tokio::fs::create_dir_all(&parts).await.unwrap();
+            tokio::fs::write(parts.join("0.part"), content)
+                .await
+                .unwrap();
+            let target = concat_parts_owned(&parts, &segments, &out, "dosya.bin", id)
+                .await
+                .unwrap();
+            published.push((target, content.to_vec()));
+        }
+        assert_ne!(published[0].0, published[1].0, "farkli hedefler");
+        assert_eq!(published[0].0, out.join("dosya.bin"));
+        assert_eq!(published[1].0, out.join("dosya (1).bin"));
+        for (path, content) in &published {
+            assert_eq!(&std::fs::read(path).unwrap(), content, "veri bozulmadi");
+        }
+        // Kimlige ozgu gecici dosyalarin hicbiri kalmadi.
+        let leftovers: Vec<String> = std::fs::read_dir(&out)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
             .filter(|name| name.ends_with(".hydra-tmp"))
             .collect();
         assert!(leftovers.is_empty(), "gecici dosya kaldi: {leftovers:?}");

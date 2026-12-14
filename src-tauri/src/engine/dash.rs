@@ -76,18 +76,48 @@ async fn load_manifest(
 }
 
 /// Bir akışı indirir: init + segmentler → `output` dosyası.
+///
+/// Geçici dosya **indirme kimliğine ve akışa özgüdür**
+/// (`<hedef>.<owner>.hydra-tmp`; eski `{kök}.part` adı aynı adlı iki
+/// indirmede çakışırdı). Hedef adı indirme **sonunda**
+/// `util::publish_unique_file` ile atomik sahiplenilir; dönen yol
+/// gerçekten yayınlanan hedeftir ("ad (1).ext" olabilir). Her hata
+/// yolunda (iptal dahil) geçici dosya silinir.
+#[allow(clippy::too_many_arguments)]
 async fn download_track(
     client: &Client,
     track: &DashTrack,
     headers: RequestHeaders<'_>,
     output: &Path,
+    owner: &str,
     cancel: &CancelToken,
     limiter: &RateLimiter,
     progress: &(impl Fn(usize, usize, u64) + Send + Sync),
-) -> Result<u64, DashError> {
+) -> Result<(u64, PathBuf), DashError> {
+    let temp = crate::util::temp_path_for(output, owner);
+    let result = download_track_inner(
+        client, track, headers, output, &temp, cancel, limiter, progress,
+    )
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&temp).await;
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_track_inner(
+    client: &Client,
+    track: &DashTrack,
+    headers: RequestHeaders<'_>,
+    output: &Path,
+    temp: &Path,
+    cancel: &CancelToken,
+    limiter: &RateLimiter,
+    progress: &(impl Fn(usize, usize, u64) + Send + Sync),
+) -> Result<(u64, PathBuf), DashError> {
     use tokio::io::AsyncWriteExt;
 
-    let temp = output.with_extension("part");
     let mut file = tokio::fs::File::create(&temp)
         .await
         .map_err(|e| DashError::Message(format!("dosya oluşturulamadı: {e}")))?;
@@ -180,10 +210,16 @@ async fn download_track(
         .await
         .map_err(|e| DashError::Message(format!("diske yazılamadı: {e}")))?;
     drop(file);
-    tokio::fs::rename(&temp, output)
-        .await
+    // Hedef adi burada, atomik sahiplenmeyle secilir: onceden secilmis
+    // bir yol yazilmaz, ayni adli baska indirme ezilmez.
+    let parent = output.parent().unwrap_or_else(|| Path::new("."));
+    let desired = output
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download");
+    let published = crate::util::publish_unique_file(parent, desired, temp)
         .map_err(|e| DashError::Message(format!("dosya taşınamadı: {e}")))?;
-    Ok(total)
+    Ok((total, published))
 }
 
 /// İndirme sonucu: oluşan dosyalar (video önce).
@@ -203,7 +239,8 @@ pub struct DashOutput {
 /// `chosen_format` `dash:{adaptation}/{repId}` şemasında (`crate::dash`)
 /// bir seçim olabilir; bozuk/uyumsuzsa otomatik en yüksek bant seçilir —
 /// ses her durumda otomatik eşleşir. `stem` çıktı dosya köküdür; uzantı
-/// mime'a göre seçilir.
+/// mime'a göre seçilir. `owner` indirme kimliğidir: akış başına ayrı
+/// kimlikli geçici dosya adları bundan türetilir.
 #[allow(clippy::too_many_arguments)]
 pub async fn download<P>(
     client: &Client,
@@ -211,6 +248,7 @@ pub async fn download<P>(
     headers: RequestHeaders<'_>,
     out_dir: &Path,
     stem: &str,
+    owner: &str,
     chosen_format: Option<&str>,
     cancel: &CancelToken,
     limiter: &RateLimiter,
@@ -247,16 +285,38 @@ where
 
     if let Some(track) = &video {
         let path = out_dir.join(format!("{stem}.{}", extension(track)));
-        output.video_bytes =
-            download_track(client, track, headers, &path, cancel, limiter, &progress).await?;
-        output.video = Some(path);
+        let video_owner = format!("{owner}-video");
+        let (bytes, published) = download_track(
+            client,
+            track,
+            headers,
+            &path,
+            &video_owner,
+            cancel,
+            limiter,
+            &progress,
+        )
+        .await?;
+        output.video_bytes = bytes;
+        output.video = Some(published);
     }
     if let Some(track) = &audio {
         let path = out_dir.join(format!("{stem}.ses.{}", extension(track)));
         let silent = |_done: usize, _total: usize, _bytes: u64| {};
-        output.audio_bytes =
-            download_track(client, track, headers, &path, cancel, limiter, &silent).await?;
-        output.audio = Some(path);
+        let audio_owner = format!("{owner}-audio");
+        let (bytes, published) = download_track(
+            client,
+            track,
+            headers,
+            &path,
+            &audio_owner,
+            cancel,
+            limiter,
+            &silent,
+        )
+        .await?;
+        output.audio_bytes = bytes;
+        output.audio = Some(published);
     }
     Ok(output)
 }

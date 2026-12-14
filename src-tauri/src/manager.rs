@@ -246,12 +246,28 @@ fn extra_headers_vec(headers: &Option<BTreeMap<String, String>>) -> Option<Vec<(
 struct Handle {
     cancel: Arc<CancelToken>,
     join: JoinHandle<()>,
+    /// Bu işçinin nesli (Faz A4): spawn anında verilen monoton numara.
+    /// Eski işçi, yeni işçi aynı kaydı devraldıktan sonra handle'ı ve
+    /// ilerleme kaydını kaldıramaz; durumu da ezemez.
+    generation: u64,
+}
+
+/// Nesil kararı — **saf**: işçi hâlâ güncel kayıtsa yazabilir/temizleyebilir.
+/// Kayıt yoksa (işçi hiç kurulmamış / az önce temizlenmiş) hiçbiri günceldir.
+fn generation_is_current(current: Option<u64>, generation: u64) -> bool {
+    current == Some(generation)
 }
 
 pub struct AppState {
     pub app: AppHandle,
     pub store: Mutex<Store>,
     handles: Mutex<HashMap<String, Handle>>,
+    /// İndirme → güncel işçi nesli. Spawn, görevi başlatmadan **önce**
+    /// buraya yazılır; böylece işçi ilk adımından itibaren kendi
+    /// neslini sorgulayabilir (handle kaydı spawn'dan sonra gelir).
+    worker_generations: Mutex<HashMap<String, u64>>,
+    /// Son verilen işçi nesli sayacı (monoton; 0 kullanılmaz).
+    worker_generation_seq: AtomicU64,
     progress: Mutex<HashMap<String, Arc<Vec<AtomicU64>>>>,
     limiter: Arc<RateLimiter>,
     /// Proxy ayarı değişince yeniden kurulur (klonu ucuz).
@@ -284,6 +300,8 @@ impl AppState {
             app,
             store: Mutex::new(store),
             handles: Mutex::new(HashMap::new()),
+            worker_generations: Mutex::new(HashMap::new()),
+            worker_generation_seq: AtomicU64::new(0),
             progress: Mutex::new(HashMap::new()),
             limiter,
             http: Mutex::new(http::build_client_with_proxy(&proxy)),
@@ -464,6 +482,33 @@ impl AppState {
         }
     }
 
+    /// Sonraki işçi nesli (monoton). Her spawn bunu bir kez alır.
+    fn next_generation(&self) -> u64 {
+        self.worker_generation_seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Bu nesil hâlâ kaydın güncel işçisi mi? (Faz A4, A6)
+    fn is_current_gen(&self, id: &str, generation: u64) -> bool {
+        let current = self.worker_generations.lock().unwrap().get(id).copied();
+        generation_is_current(current, generation)
+    }
+
+    /// Nesil sahipliğini önceden denetleyen `update_item`: eski işçi
+    /// (duraklat → hızlı devam sonrası geç biten) yeni işçinin kaydını
+    /// ezemez. Denetim ile yazım arasındaki yarış penceresi bilinçli
+    /// olarak küçük tutulur: merkezi nokta burasıdır.
+    fn update_item_if_current<F: FnOnce(&mut Download)>(
+        &self,
+        id: &str,
+        generation: u64,
+        f: F,
+    ) -> bool {
+        if !self.is_current_gen(id, generation) {
+            return false;
+        }
+        self.update_item(id, f)
+    }
+
     pub fn cancel_token(&self, id: &str) -> Option<Arc<CancelToken>> {
         self.handles
             .lock()
@@ -473,7 +518,11 @@ impl AppState {
     }
 
     /// Depodaki segmentleri atomik ilerleme sayaclariyla esitle.
-    fn sync_progress(&self, id: &str, progress: &[AtomicU64]) {
+    /// Nesil denetimi: eski işçi yeni işçinin segment kaydını ezemez.
+    fn sync_progress(&self, id: &str, generation: u64, progress: &[AtomicU64]) {
+        if !self.is_current_gen(id, generation) {
+            return;
+        }
         let mut store = self.store.lock().unwrap();
         let Some(item) = store.find_mut(id) else {
             return;
@@ -496,9 +545,30 @@ impl AppState {
         }
     }
 
-    fn clear_worker(&self, id: &str) {
-        self.handles.lock().unwrap().remove(id);
-        self.progress.lock().unwrap().remove(id);
+    /// İşçi bitiş temizliği — **nesil sahipliğiyle**: yalnız kendi
+    /// nesli hâlâ güncel kayıt ise handle + ilerleme kaydı kaldırılır.
+    /// Eski işçi geç biterse yeni işçininki silinmez.
+    fn clear_worker(&self, id: &str, generation: u64) {
+        {
+            let mut generations = self.worker_generations.lock().unwrap();
+            if !generation_is_current(generations.get(id).copied(), generation) {
+                return;
+            }
+            generations.remove(id);
+        }
+        let handle_current = {
+            let mut handles = self.handles.lock().unwrap();
+            match handles.get(id) {
+                Some(handle) if handle.generation == generation => {
+                    handles.remove(id);
+                    true
+                }
+                _ => false,
+            }
+        };
+        if handle_current {
+            self.progress.lock().unwrap().remove(id);
+        }
     }
 }
 
@@ -583,6 +653,17 @@ fn spawn_worker(state: Arc<AppState>, id: String) {
     let worker_cancel = cancel.clone();
     let task_id = id.clone();
 
+    // Nesil spawn'dan ÖNCE kaydedilir: işçi ilk adımından itibaren
+    // kendi neslini sorgulayabilir. Aynı kayıt için yeni spawn,
+    // eski işçiyi bu noktada anında "bayat" yapar (duraklat → hızlı
+    // devam senaryosu); eski işçi artık kayıt yazamaz/temizleyemez.
+    let generation = state.next_generation();
+    state
+        .worker_generations
+        .lock()
+        .unwrap()
+        .insert(id.clone(), generation);
+
     // `tokio::spawn` çağıran thread'de runtime bağlamı ister; `setup()` ana thread'de
     // çalıştığı için yarım kalan indirme varken uygulama açılışta
     // "there is no reactor running" paniğiyle çöküyordu (0xc0000409).
@@ -591,29 +672,54 @@ fn spawn_worker(state: Arc<AppState>, id: String) {
         let kind = worker_state.item(&task_id).map(|d| d.kind);
         match kind {
             Some(Kind::Http) => {
-                run_http(worker_state.clone(), task_id.clone(), worker_cancel).await
+                run_http(
+                    worker_state.clone(),
+                    task_id.clone(),
+                    worker_cancel,
+                    generation,
+                )
+                .await
             }
+            // Media işçisi ytdlp.rs'dedir; nesil denetimi kapsamı dışındadır
+            // (o dosya bu dilimde yasak). Bitiş temizliği yine nesille korunur.
             Some(Kind::Media) => {
                 crate::ytdlp::run(worker_state.clone(), task_id.clone(), worker_cancel).await
             }
-            Some(Kind::Hls) => run_hls(worker_state.clone(), task_id.clone(), worker_cancel).await,
+            Some(Kind::Hls) => {
+                run_hls(
+                    worker_state.clone(),
+                    task_id.clone(),
+                    worker_cancel,
+                    generation,
+                )
+                .await
+            }
             Some(Kind::Dash) => {
-                run_dash(worker_state.clone(), task_id.clone(), worker_cancel).await
+                run_dash(
+                    worker_state.clone(),
+                    task_id.clone(),
+                    worker_cancel,
+                    generation,
+                )
+                .await
             }
             // Torrent'ler kendi motorunda calisir; kuyruga girmez.
             Some(Kind::Torrent) | None => {}
         }
-        worker_state.clear_worker(&task_id);
+        worker_state.clear_worker(&task_id, generation);
         worker_state.persist();
         worker_state.emit_downloads();
         schedule(&worker_state);
     });
 
-    state
-        .handles
-        .lock()
-        .unwrap()
-        .insert(id, Handle { cancel, join });
+    state.handles.lock().unwrap().insert(
+        id,
+        Handle {
+            cancel,
+            join,
+            generation,
+        },
+    );
 }
 
 /// Tüm-dosya turunda ikinci deneme yapılsın mı? — **saf** karar.
@@ -627,7 +733,9 @@ fn should_retry_whole_file(err: &HttpError, attempt: u32, cancelled: bool) -> bo
 }
 
 /// tek bir HTTP indirmesini yurutur; durum/segment kaydini kendisi gunceller.
-async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
+/// `generation`: bu işçinin nesli; kritik yazımların hepsi güncel
+/// nesille korunur (bkz. `update_item_if_current`).
+async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>, generation: u64) {
     let Some(mut local) = state.item(&id) else {
         return;
     };
@@ -654,17 +762,22 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
         let _ = tokio::fs::create_dir_all(&parts_dir).await;
     }
     if local.total_bytes == Some(0) {
-        finish_completed(&state, &id, &parts_dir, &local.segments, true).await;
+        finish_completed(&state, &id, &parts_dir, &local.segments, true, generation).await;
         return;
     }
 
-    state.update_item(&id, |item| {
+    if !state.update_item_if_current(&id, generation, |item| {
         item.status = Status::Downloading;
         item.segments = local.segments.clone();
-    });
+    }) {
+        return;
+    }
     state.persist();
     state.emit_downloads();
 
+    if !state.is_current_gen(&id, generation) {
+        return;
+    }
     let mut progress = Arc::new(new_atomics(&local.segments));
     state
         .progress
@@ -676,7 +789,7 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
     let client = match client_for_download(&state, local.proxy_url.as_deref()) {
         Ok(client) => client,
         Err(message) => {
-            fail_worker(&state, &id, &message);
+            fail_worker(&state, &id, &message, generation);
             return;
         }
     };
@@ -689,7 +802,7 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
             let state = state.clone();
             let id = id.clone();
             move |attempt: u32, max: u32, wait: Duration| {
-                state.update_item(&id, |item| {
+                state.update_item_if_current(&id, generation, |item| {
                     item.retry = Some(crate::model::Retry {
                         attempt,
                         max,
@@ -722,12 +835,17 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
             etag: local.etag.as_deref(),
         })
         .await;
-        state.sync_progress(&id, &progress);
+        state.sync_progress(&id, generation, &progress);
+        // Bekleme sırasında duraklat→devam yeni işçi başlatmış olabilir:
+        // bayat işçi hiçbir kolunda durumu ezemez.
+        if !state.is_current_gen(&id, generation) {
+            return;
+        }
 
         match result {
             Ok(()) => {
-                state.update_item(&id, |item| item.retry = None);
-                finish_completed(&state, &id, &parts_dir, &local.segments, false).await;
+                state.update_item_if_current(&id, generation, |item| item.retry = None);
+                finish_completed(&state, &id, &parts_dir, &local.segments, false, generation).await;
                 return;
             }
             Err(HttpError::Cancelled) => {
@@ -755,12 +873,15 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
                 local.etag = None;
                 local.segments = plan_segments(local.total_bytes, false, 1);
                 progress = Arc::new(new_atomics(&local.segments));
+                if !state.is_current_gen(&id, generation) {
+                    return;
+                }
                 state
                     .progress
                     .lock()
                     .unwrap()
                     .insert(id.clone(), progress.clone());
-                state.update_item(&id, |item| {
+                state.update_item_if_current(&id, generation, |item| {
                     item.resumable = false;
                     item.connections = 1;
                     item.etag = None;
@@ -785,7 +906,7 @@ async fn run_http(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
                 if cancel.is_cancelled() {
                     return;
                 }
-                state.update_item(&id, |item| {
+                state.update_item_if_current(&id, generation, |item| {
                     item.status = Status::Failed;
                     item.speed_bps = 0;
                     item.error = Some(err.to_string());
@@ -811,7 +932,7 @@ fn new_atomics(segments: &[crate::model::Segment]) -> Vec<AtomicU64> {
 }
 
 /// HLS indirmesini yurutur: segmentleri paralel ceker, birlestirir, atomik tasir.
-async fn run_hls(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
+async fn run_hls(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>, generation: u64) {
     let Some(mut local) = state.item(&id) else {
         return;
     };
@@ -821,10 +942,12 @@ async fn run_hls(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
     let parts_dir = state.parts_dir(&id);
     let _ = tokio::fs::create_dir_all(&parts_dir).await;
 
-    state.update_item(&id, |item| {
+    if !state.update_item_if_current(&id, generation, |item| {
         item.status = Status::Downloading;
         item.retry = None;
-    });
+    }) {
+        return;
+    }
     state.persist();
     state.emit_downloads();
 
@@ -837,7 +960,7 @@ async fn run_hls(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
         } else {
             done as f64 / total as f64
         };
-        progress_state.update_item(&progress_id, |item| {
+        progress_state.update_item_if_current(&progress_id, generation, |item| {
             item.progress = Some(ratio.min(1.0));
             item.downloaded_bytes = bytes;
             item.retry = None;
@@ -850,7 +973,7 @@ async fn run_hls(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
     let client = match client_for_download(&state, local.proxy_url.as_deref()) {
         Ok(client) => client,
         Err(message) => {
-            fail_worker(&state, &id, &message);
+            fail_worker(&state, &id, &message, generation);
             return;
         }
     };
@@ -872,12 +995,18 @@ async fn run_hls(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
     )
     .await;
 
+    // Bayat işçi (yerine yenisi başlamış) parçalara da kayda da dokunmaz.
+    if !state.is_current_gen(&id, generation) {
+        return;
+    }
+
     match result {
         Ok(total_written) => {
             let source = parts_dir.join("hls.part");
-            let target = util::unique_path(&local.dir, &local.filename);
-            match tokio::fs::rename(&source, &target).await {
-                Ok(()) => {
+            // Kaynak parca kimliğe ozgu klasorde; hedef adi yayinlama
+            // aninda atomik sahiplenilir (ayni adli iki bitis ezilmez).
+            match util::publish_unique_file(&local.dir, &local.filename, &source) {
+                Ok(target) => {
                     http::remove_dir(&parts_dir).await;
                     let filename = target
                         .file_name()
@@ -893,14 +1022,17 @@ async fn run_hls(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
                     local.error = None;
                     local.finished_at = Some(now_ts());
                     local.file_path = Some(target);
-                    state.update_item(&id, |item| *item = local.clone());
+                    if !state.update_item_if_current(&id, generation, |item| *item = local.clone())
+                    {
+                        return;
+                    }
                     state.persist();
                     state.emit_downloads();
                     state.notice(format!("Tamamlandı: {}", local.filename), "success");
                     state.notify("İndirme tamamlandı", &notify_body(&local.filename, None));
                 }
                 Err(err) => {
-                    fail_worker(&state, &id, &format!("dosya taşınamadı: {err}"));
+                    fail_worker(&state, &id, &format!("dosya taşınamadı: {err}"), generation);
                 }
             }
         }
@@ -921,13 +1053,13 @@ async fn run_hls(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
             if cancel.is_cancelled() {
                 return;
             }
-            fail_worker(&state, &id, &err.to_string());
+            fail_worker(&state, &id, &err.to_string(), generation);
         }
     }
 }
 
 /// DASH indirmesini yurutur: manifesti cozer, en iyi video (+ varsa ses) akisini indirir.
-async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
+async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>, generation: u64) {
     let Some(mut local) = state.item(&id) else {
         return;
     };
@@ -935,24 +1067,23 @@ async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
         return;
     }
     let dir = local.dir.clone();
-    // Aynı ada sahip mevcut dosya ezilmesin: diğer indirme yollarıyla aynı
-    // `unique_path` kuralını uygula, sonra kök adı çıkar.
-    let target = util::unique_path(&dir, &local.filename);
-    let resolved_name = target
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(&local.filename)
-        .to_string();
+    // Hedef adi burada **secilmez**: uzanti da benzersiz ad da motorun
+    // yayinlama aninda atomik sahiplenmesiyle belirlenir. Burada yalniz
+    // kok ad cikarilir; ayni adli iki indirme ayni koke dusse bile
+    // kimlikli gecici adlar ve yayindaki sahiplenme cakismayi onler.
     // Dosya adi kokü: `film.mp4` → `film` (`download` uzantiyi kendisi ekler).
-    let stem = resolved_name
+    let stem = local
+        .filename
         .rsplit_once('.')
         .map(|(stem, _)| stem.to_string())
-        .unwrap_or_else(|| resolved_name.clone());
+        .unwrap_or_else(|| local.filename.clone());
 
-    state.update_item(&id, |item| {
+    if !state.update_item_if_current(&id, generation, |item| {
         item.status = Status::Downloading;
         item.retry = None;
-    });
+    }) {
+        return;
+    }
     state.persist();
     state.emit_downloads();
 
@@ -964,7 +1095,7 @@ async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
         } else {
             (done as f64 / total as f64).min(1.0)
         };
-        progress_state.update_item(&progress_id, |item| {
+        progress_state.update_item_if_current(&progress_id, generation, |item| {
             item.progress = Some(ratio);
             item.downloaded_bytes = bytes;
         });
@@ -976,7 +1107,7 @@ async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
     let client = match client_for_download(&state, local.proxy_url.as_deref()) {
         Ok(client) => client,
         Err(message) => {
-            fail_worker(&state, &id, &message);
+            fail_worker(&state, &id, &message, generation);
             return;
         }
     };
@@ -992,12 +1123,17 @@ async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
         ),
         &dir,
         &stem,
+        &id,
         local.format.as_deref(),
         &cancel,
         &limiter,
         on_progress,
     )
     .await;
+
+    if !state.is_current_gen(&id, generation) {
+        return;
+    }
 
     match result {
         Ok(output) => {
@@ -1031,7 +1167,9 @@ async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
                     "info",
                 );
             }
-            state.update_item(&id, |item| *item = local.clone());
+            if !state.update_item_if_current(&id, generation, |item| *item = local.clone()) {
+                return;
+            }
             state.persist();
             state.emit_downloads();
             state.notice(format!("Tamamlandı: {}", local.filename), "success");
@@ -1040,7 +1178,9 @@ async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
         Err(crate::engine::dash::DashError::Cancelled) => {
             // Duraklatma: indirilen gecici dosya korunmaz (segmentler sirali
             // yazildigi icin yarim dosya anlamli degil); bastan denenir.
-            let _ = tokio::fs::remove_file(dir.join(format!("{stem}.part"))).await;
+            // Gecici dosyanin kimligi motora ozgu; temizligi de orada
+            // yapilir (eski `{stem}.part` adini silmek baska indirmenin
+            // dosyasini goturebilirdi).
             let mut store = state.store.lock().unwrap();
             if let Some(item) = store.find_mut(&id) {
                 if item.status == Status::Downloading {
@@ -1056,18 +1196,21 @@ async fn run_dash(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>) {
             if cancel.is_cancelled() {
                 return;
             }
-            fail_worker(&state, &id, &err.to_string());
+            fail_worker(&state, &id, &err.to_string(), generation);
         }
     }
 }
 
-fn fail_worker(state: &Arc<AppState>, id: &str, message: &str) {
-    state.update_item(id, |item| {
+fn fail_worker(state: &Arc<AppState>, id: &str, message: &str, generation: u64) {
+    // Bayat nesil: kaydi ezme, bildirim de atma.
+    if !state.update_item_if_current(id, generation, |item| {
         item.status = Status::Failed;
         item.speed_bps = 0;
         item.error = Some(message.to_string());
         item.finished_at = Some(now_ts());
-    });
+    }) {
+        return;
+    }
     if let Some(item) = state.item(id) {
         state.notify(
             "İndirme başarısız",
@@ -1084,7 +1227,11 @@ async fn finish_completed(
     parts_dir: &Path,
     segments: &[crate::model::Segment],
     empty: bool,
+    generation: u64,
 ) {
+    if !state.is_current_gen(id, generation) {
+        return;
+    }
     let Some(mut item) = state.item(id) else {
         return;
     };
@@ -1107,7 +1254,7 @@ async fn finish_completed(
         total_written = seen;
         if let Some(problem) = problem {
             // Parcalar silinmez: kullanici "yeniden dene" ile devam edebilir.
-            state.update_item(id, |d| {
+            state.update_item_if_current(id, generation, |d| {
                 d.status = Status::Failed;
                 d.speed_bps = 0;
                 d.error = Some(problem);
@@ -1126,15 +1273,27 @@ async fn finish_completed(
     }
 
     let target = if empty {
-        let target = util::unique_path(&item.dir, &item.filename);
-        let _ = tokio::fs::File::create(&target).await;
-        target
-    } else {
-        let candidate = util::unique_path(&item.dir, &item.filename);
-        match http::concat_parts(parts_dir, segments, &candidate).await {
-            Ok(()) => candidate,
+        // Bos dosya da atomik sahiplenmeyle: yer tutucu zaten hedeftir.
+        match util::claim_unique_file(&item.dir, &item.filename) {
+            Ok(target) => target,
             Err(err) => {
-                state.update_item(id, |d| {
+                state.update_item_if_current(id, generation, |d| {
+                    d.status = Status::Failed;
+                    d.error = Some(format!("birlestirme basarisiz: {err}"));
+                    d.finished_at = Some(now_ts());
+                });
+                state.persist();
+                state.emit_downloads();
+                return;
+            }
+        }
+    } else {
+        // Hedef adi birlestirme aninda, kimlikli gecici dosyayla atomik
+        // sahiplenilir; ayni adli baska indirme ezilmez.
+        match http::concat_parts_owned(parts_dir, segments, &item.dir, &item.filename, id).await {
+            Ok(candidate) => candidate,
+            Err(err) => {
+                state.update_item_if_current(id, generation, |d| {
                     d.status = Status::Failed;
                     d.error = Some(format!("birlestirme basarisiz: {err}"));
                     d.finished_at = Some(now_ts());
@@ -1152,6 +1311,11 @@ async fn finish_completed(
         }
     };
 
+    // Birlestirme sirasinda nesil bayatadiysa parcalara dokunma: yeni
+    // isci ayni klasorden devam ediyor olabilir.
+    if !state.is_current_gen(id, generation) {
+        return;
+    }
     http::remove_dir(parts_dir).await;
     let filename = target
         .file_name()
@@ -1170,7 +1334,9 @@ async fn finish_completed(
     item.finished_at = Some(now_ts());
     item.file_path = Some(target);
 
-    state.update_item(id, |d| *d = item.clone());
+    if !state.update_item_if_current(id, generation, |d| *d = item.clone()) {
+        return;
+    }
     state.persist();
     state.emit_downloads();
     state.notice(format!("Tamamlandi: {}", item.filename), "success");
@@ -1932,6 +2098,9 @@ pub async fn remove(state: &Arc<AppState>, id: &str, delete_file: bool) -> Resul
     if state.torrent.has(id).await {
         state.torrent.remove(state, id, delete_file).await;
     }
+    // Nesil kaydi da dusulur: kaldirilan indirmeyi bayat-hala-guncel
+    // sayip sonra yazim deneyen isci olmasin (kayit zaten yok olur).
+    state.worker_generations.lock().unwrap().remove(id);
     let handle = state.handles.lock().unwrap().remove(id);
     if let Some(handle) = handle {
         handle.cancel.cancel();
@@ -3030,5 +3199,24 @@ mod tests {
         let dir = claim_torrent_dir(parent.path(), None, "abc-123").unwrap();
         assert_eq!(dir, parent.path().join("abc-123"));
         assert!(dir.is_dir());
+    }
+
+    /// İşçi nesli kararı (saf): duraklat→hızlı devam sonrası eski
+    /// işçinin nesli güncel değildir; yeni işçininki günceldir;
+    /// kayıt yoksa hiçbiri güncel sayılmaz (Faz A4, A6).
+    #[test]
+    fn eski_nesil_guncel_sayilmaz() {
+        assert!(generation_is_current(Some(1), 1), "kendi nesli guncel");
+        assert!(
+            !generation_is_current(Some(2), 1),
+            "yeni nesil varken eski isci yazamaz/temizleyemez"
+        );
+        assert!(generation_is_current(Some(2), 2));
+        assert!(
+            !generation_is_current(Some(1), 2),
+            "gelecekteki nesil hicbir kayda yazamaz"
+        );
+        assert!(!generation_is_current(None, 1), "kayi yoksa guncel yok");
+        assert!(!generation_is_current(None, 0));
     }
 }

@@ -149,6 +149,126 @@ pub fn create_unique_folder(parent: &Path, name: &str) -> std::io::Result<PathBu
     ))
 }
 
+/// Hedefe ait **kimliğe özgü** geçici dosya adı:
+/// `<hedef>.<sahiplenici>.hydra-tmp` (örn. `<id>-video`).
+///
+/// Aynı ada sahip iki indirme aynı anda biterse deterministik
+/// `<hedef>.hydra-tmp` ikisi için de aynıydı: birinin yazdığı geçici
+/// dosya diğerininkiyle karışabilir ya da üzerine yazılabilirdi. Sahip
+/// adı indirme kimliğini (ve DASH'te akış etiketini) taşır; kimlik
+/// karakterleri dışındakiler `_` olur. Eski `<hedef>.hydra-tmp`
+/// kalıntıları kimseye ait sayılmaz ve dokunulmaz (yarım dosya olarak
+/// kalırlar, resume yolları bunları okumaz).
+pub fn temp_path_for(target: &Path, owner: &str) -> PathBuf {
+    let cleaned: String = owner
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    let cleaned = cleaned.trim_matches('.');
+    let owner = if cleaned.is_empty() { "owner" } else { cleaned };
+    let mut name = target.as_os_str().to_os_string();
+    name.push(format!(".{owner}.hydra-tmp"));
+    PathBuf::from(name)
+}
+
+/// Dosya sahiplenme: `create_unique_folder` deseninin dosya karşılığı.
+///
+/// "Ad var mı?" bakmak yerine boş bir yer tutucu dosyayı
+/// `create_new(true)` ile **atomik** açar: yarışı kaybeden
+/// `AlreadyExists` alır ve bir sonraki numarayı dener ("ad (1).ext").
+/// Dönen yol artık bizimdir; yayınlama `publish_claimed_file` ile
+/// yapılır. Yer tutucu yayınlanmadan silinirse ad yeniden boşa çıkar —
+/// silme yalnızca sahiplenme hatasında yapılır (`publish_unique_file`).
+pub fn claim_unique_file(dir: &Path, filename: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    // Yalnız son bileşen kullanılır; çağıranın verdiği ad ayırıcı
+    // içeriyorsa klasör dışına kaçılamaz.
+    let base_name = Path::new(filename)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download")
+        .to_string();
+    let path = Path::new(&base_name);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let ext = path.extension().and_then(|e| e.to_str());
+    for n in 0..10_000u32 {
+        let candidate = if n == 0 {
+            dir.join(&base_name)
+        } else {
+            match ext {
+                Some(ext) => dir.join(format!("{stem} ({n}).{ext}")),
+                None => dir.join(format!("{stem} ({n})")),
+            }
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "uygun dosya adi bulunamadi",
+    ))
+}
+
+/// Sahiplenilmiş (`claim_unique_file`) hedefe geçici dosyayı yayınlar.
+///
+/// Önce yer tutucunun üzerinden doğrudan `rename` denenir: bu
+/// platformda/Windows'ta `rename` var olan boş hedefi değiştirir,
+/// böylece yayınlama **tek atomik adım** olur, ara pencere kalmaz.
+/// Hedef reddedilirse (bazı platformlar var olan hedefe rename'i
+/// yasaklar) yer tutucu silinip rename bir kez yinelenir; bu yoldaki
+/// sil→rename arası pencere iki ardışık çağrı arasındadır ve ad zaten
+/// bize sahiplenildiğinden **başka bir Hydra yayıncısı** bu adı
+/// alamaz — pencereyi kullanabilecek olan ancak dış bir süreçtir ve
+/// o da ancak o mikrosaniyeler arasında aynı adı yaratırsa geçerlidir.
+/// Başarısızlıkta `tmp` **yerinde kalır**: temizlik çağıranınındır
+/// (hata yolunda parçalar korunur ilkesinin parçası).
+pub fn publish_claimed_file(tmp: &Path, claimed: &Path) -> std::io::Result<PathBuf> {
+    match std::fs::rename(tmp, claimed) {
+        Ok(()) => Ok(claimed.to_path_buf()),
+        Err(first) => {
+            match std::fs::remove_file(claimed) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(first),
+            }
+            std::fs::rename(tmp, claimed)?;
+            Ok(claimed.to_path_buf())
+        }
+    }
+}
+
+/// Hedef seçimi + yayınlamayı tek yerde toplar: istenen ad atomik
+/// sahiplenilir, `tmp` oraya yayınlanır, dönen yol gerçek hedeftir
+/// (ad doluysa "ad (1).ext" biçiminde olabilir). Yayın hatasında
+/// sahiplenilen yer tutucu silinir; `tmp` çağıranda kalır.
+pub fn publish_unique_file(dir: &Path, filename: &str, tmp: &Path) -> std::io::Result<PathBuf> {
+    let claimed = claim_unique_file(dir, filename)?;
+    match publish_claimed_file(tmp, &claimed) {
+        Ok(published) => Ok(published),
+        Err(err) => {
+            let _ = std::fs::remove_file(&claimed);
+            Err(err)
+        }
+    }
+}
+
 /// Content-Disposition'dan dosya adi cikarir. RFC 5987 (`filename*=UTF-8''..`)
 /// oncegelir, sonra `filename="..."`, en son ciplak `filename=...`.
 pub fn filename_from_disposition(value: &str) -> Option<String> {
@@ -369,5 +489,86 @@ mod tests {
             unique_path(dir.path(), "a.txt"),
             dir.path().join("a (2).txt")
         );
+    }
+
+    /// Geçici ad kimliğe özgü: aynı hedef, iki sahip → iki ayrı tmp.
+    #[test]
+    fn tmp_adi_kimlige_ozgudur() {
+        let target = Path::new("klasor/dosya.bin");
+        let a = temp_path_for(target, "id-a");
+        let b = temp_path_for(target, "id-b");
+        assert_ne!(a, b, "ayni hedef icin iki sahip cakismamali");
+        assert_eq!(
+            a,
+            Path::new("klasor/dosya.bin.id-a.hydra-tmp"),
+            "eski .hydra-tmp bicimi korunur, kimlik araya girer"
+        );
+        assert!(b.to_string_lossy().ends_with(".hydra-tmp"));
+        // Tehlikeli sahip karakterleri dosyada ayirici olamaz.
+        let kotu = temp_path_for(target, "..\\kotu/ad");
+        let name = kotu.file_name().unwrap().to_string_lossy().to_string();
+        assert!(!name.contains('/') && !name.contains('\\'), "{name}");
+        assert_eq!(temp_path_for(target, ""), temp_path_for(target, ".."));
+    }
+
+    /// Aynı istenen adla iki yayınlama: farklı hedefler, veri kaybı yok.
+    #[test]
+    fn ayni_adli_iki_yayinlama_cakismaz() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("cikti");
+        let tmp1 = dir.path().join("t1.hydra-tmp");
+        let tmp2 = dir.path().join("t2.hydra-tmp");
+        std::fs::write(&tmp1, b"birinci").unwrap();
+        std::fs::write(&tmp2, b"ikinci icerik").unwrap();
+
+        let first = publish_unique_file(&out, "dosya.bin", &tmp1).unwrap();
+        let second = publish_unique_file(&out, "dosya.bin", &tmp2).unwrap();
+
+        assert_eq!(first, out.join("dosya.bin"));
+        assert_eq!(second, out.join("dosya (1).bin"));
+        assert_eq!(std::fs::read(&first).unwrap(), b"birinci");
+        assert_eq!(std::fs::read(&second).unwrap(), b"ikinci icerik");
+        assert!(!tmp1.exists() && !tmp2.exists(), "tmp'ler hedefe tasindi");
+    }
+
+    /// Eşzamanlı sahiplenme: yarışanların hiçbiri aynı adı alamaz ve
+    /// hepsi yer tutucusunu gerçekten yaratmış olur.
+    #[test]
+    fn eszamanli_claim_ayni_adi_vermez() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("cikti");
+        let claimed: Vec<PathBuf> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let out = out.clone();
+                    scope.spawn(move || claim_unique_file(&out, "yaris.bin").unwrap())
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let mut sorted = claimed.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), claimed.len(), "herkes farkli ad almali");
+        assert!(
+            claimed.iter().all(|p| p.is_file()),
+            "yer tutucular olusmali"
+        );
+        assert!(claimed.contains(&out.join("yaris.bin")));
+    }
+
+    /// Yayın hatasında yer tutucu temizlenir, tmp çağıranda kalır.
+    #[test]
+    fn yayin_hatasinda_yer_tutucu_temizlenir() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("cikti");
+        let missing = dir.path().join("yok.hydra-tmp");
+        // tmp yok: rename iki kez de basarisiz olur.
+        assert!(publish_unique_file(&out, "dosya.bin", &missing).is_err());
+        assert!(
+            !out.join("dosya.bin").exists(),
+            "basarisiz yayinlama bos hedef birakmamali"
+        );
+        assert!(!missing.exists());
     }
 }
