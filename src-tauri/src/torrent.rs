@@ -105,6 +105,12 @@ pub struct TorrentJob<'a> {
     pub dir: PathBuf,
     pub name: Option<String>,
     pub start_paused: bool,
+    /// Yükleme sonrası **kayıt** durumu. Motorun duraklatılmış yüklenmesinden
+    /// bağımsızdır: zamanlanmış torrent `Queued` kalır (ticker zamanı gelince
+    /// başlatır), `Failed` kaydı `Failed` kalır, normal iş `Downloading`.
+    /// Aksi hâlde `start_paused` olan her iş koşulsuz `Paused` yazılır ve
+    /// zamanlanmış kayıt ticker'a hiç görünmezdi (Faz A1/A3).
+    pub record_status: Status,
     /// Indirilecek dosya indeksleri; `None` = hepsi.
     pub files: Option<Vec<usize>>,
 }
@@ -227,6 +233,7 @@ impl TorrentEngine {
             dir,
             name,
             start_paused,
+            record_status,
             files,
         } = job;
         let session = self.ensure_session(&dir).await?;
@@ -297,11 +304,10 @@ impl TorrentEngine {
             });
 
         state.update_item(&id, |item| {
-            item.status = if start_paused {
-                Status::Paused
-            } else {
-                Status::Downloading
-            };
+            // Kayıt durumu işin `record_status`'undan gelir; `start_paused`
+            // yalnız motoru etkiler (yukarıdaki `paused` seçeneği). Böylece
+            // motoru duraklatılmış yüklenen zamanlanmış kayıt Queued kalır.
+            item.status = record_status;
             item.filename = resolved_name;
             item.total_bytes = selected;
             item.downloaded_bytes = stats.progress_bytes;

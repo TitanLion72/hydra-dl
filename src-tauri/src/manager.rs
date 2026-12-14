@@ -2,7 +2,7 @@
 
 use crate::engine::http::{self, HttpError};
 use crate::engine::{CancelToken, RateLimiter};
-use crate::model::{fair_connections, plan_segments, Download, Kind, Status};
+use crate::model::{fair_connections, plan_segments, Download, Kind, Status, TorrentFile};
 use crate::store::{Settings, Store};
 use crate::torrent::TorrentJob;
 use crate::util;
@@ -106,6 +106,106 @@ fn not_before_due(not_before: Option<&str>, now_epoch: i64) -> bool {
         Some(starts_at) => starts_at <= now_epoch,
         None => false,
     }
+}
+
+/// Açılışta torrent'in motora girip girmeyeceği — **saf** durum tablosu
+/// (Faz A1). Tek karar noktası: `resume_torrents` her kayıtta bu tabloya sorar.
+///
+/// - Motor kapalıyken (`torrent_enabled == false`) hepsi `Skip`: kayıtlara
+///   dokunulmaz, motor kaydı da oluşmaz (elle `resume` o durumda zaten
+///   "Torrent bulunamadı" verir; ayar açılıp yeniden açılışta yüklenir).
+/// - `Completed` / `Cancelled` → `Skip`: iptal edilmiş torrent kullanıcının
+///   iradesi dışında asla kendiliğinden başlamaz.
+/// - Kullanıcının `Paused`'ı ve `Failed` → `LoadPaused`: motor girişi
+///   oluşur (elle `resume` çalışabilsin) ama trafik kapalı yüklenir.
+///   `Failed`'da kayıt durumu `Failed` kalır (bkz. `torrent_record_status_after_load`).
+/// - `Queued` zamanlanmış: `not_before` gelecekteyse `LoadPausedScheduled`
+///   (motor duraklatılmış, kayıt `Queued` — ticker zamanı gelince başlatır);
+///   zamanı gelmişse/geçersizse `LoadRunning`.
+/// - `Downloading` → `LoadRunning`; `not_before` gelecekteyse tutarlı olması
+///   için yine `LoadPausedScheduled` (kayıt `Queued`'ya döner, zamanında başlar).
+/// - Kullanıcı `Paused`'ında gelecekteki `not_before` tabloyu değiştirmez:
+///   duraklatma baskındır, ticker yalnız `Queued` kayıtlara bakar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResumeAction {
+    Skip,
+    LoadPaused,
+    LoadPausedScheduled,
+    LoadRunning,
+}
+
+fn torrent_resume_action(
+    status: Status,
+    not_before_future: bool,
+    torrent_enabled: bool,
+) -> ResumeAction {
+    if !torrent_enabled {
+        return ResumeAction::Skip;
+    }
+    match status {
+        Status::Completed | Status::Cancelled => ResumeAction::Skip,
+        Status::Paused | Status::Failed => ResumeAction::LoadPaused,
+        Status::Queued | Status::Downloading => {
+            if not_before_future {
+                ResumeAction::LoadPausedScheduled
+            } else {
+                ResumeAction::LoadRunning
+            }
+        }
+    }
+}
+
+/// Motor yüklemesi **sonrası kayıt durumu** — saf. Motorun duraklatılmış
+/// yüklenmesi kayıt durumunu belirlemez: zamanlanmış kayıt `Queued` kalır
+/// (ticker `promote_scheduled_torrents` yalnız `Queued`'a bakar), `Failed`
+/// `Failed` kalır (hata arayüzde görünür; elle `resume` motoru açar),
+/// kullanıcı `Paused`'ı `Paused` kalır. `Skip`'te kayıt zaten yüklenmez,
+/// fonksiyon yalnızca savunmacı olarak girdiyi aynen döner.
+fn torrent_record_status_after_load(action: ResumeAction, loaded_status: Status) -> Status {
+    match action {
+        ResumeAction::Skip => loaded_status,
+        ResumeAction::LoadPaused => {
+            if loaded_status == Status::Failed {
+                Status::Failed
+            } else {
+                Status::Paused
+            }
+        }
+        ResumeAction::LoadPausedScheduled => Status::Queued,
+        ResumeAction::LoadRunning => Status::Downloading,
+    }
+}
+
+/// Kayıtlı `torrent_files`'tan motora verilecek seçim — **saf**.
+///
+/// - Liste yok (`None`) ya da liste boş (metadata hiç yazılmamış) → `None`
+///   (hepsi). Boş listede seçim bilgisi yoktur; "hiçbiri" diye okunamaz.
+/// - Hepsi dahilse → `None` (hepsi; motor listesi zaten hepsini seçili kurar).
+/// - Kısmi seçimde → dahil indeksler (`Some`). Açılışta bu verilmezse motor
+///   tüm dosyaları seçili açar ve kısmi torrent tüm arşivi kapsamaya başlardı.
+/// - Hiçbiri dahil değilse (boş seçim kayda yazılmış olamaz — `apply_selection`
+///   reddeder — ama savunmacı): tüm arşivi indirmek yerine en küçük dosya
+///   (boyut, sonra en küçük indeks) `Some(vec![i])` döner. Böylece en az bir
+///   dosya seçili kalır (motor seçim kuralı) ve indirme tek küçük dosyayla
+///   sınırlı kalırsa bile kullanıcı listeyi elle düzeltip devam edebilir.
+fn torrent_saved_selection(files: Option<&[TorrentFile]>) -> Option<Vec<usize>> {
+    let files = files?;
+    if files.is_empty() || files.iter().all(|f| f.included) {
+        return None;
+    }
+    let mut included: Vec<usize> = files
+        .iter()
+        .filter(|f| f.included)
+        .map(|f| f.index)
+        .collect();
+    if !included.is_empty() {
+        included.sort_unstable();
+        return Some(included);
+    }
+    files
+        .iter()
+        .min_by_key(|f| (f.length, f.index))
+        .map(|f| vec![f.index])
 }
 
 /// Worker için hız limitori: indirme başına override varsa işçi-yerel
@@ -1518,6 +1618,10 @@ async fn add_torrent(
                 dir: item.dir.clone(),
                 name: Some(item.filename.clone()),
                 start_paused,
+                // Kayıt durumu motorun paused bayrağından bağımsız yazılır:
+                // zamanlanmış kayıt Queued kalır (ticker başlatır), kullanıcı
+                // startPaused'ı Paused, normal ekleme Downloading.
+                record_status: item.status,
                 files: options.files.clone(),
             },
         )
@@ -1965,24 +2069,24 @@ pub fn resume_pending(state: &Arc<AppState>) {
 }
 
 /// Acilista yarim kalan torrent'leri motors uz yeniden baglar.
+///
+/// Karar tek tablodan (`torrent_resume_action`) verilir ve her kayıt motoru
+/// için **taze** okunur (kuyruk beklerken kullanıcı duraklatmış/iptal etmiş
+/// olabilir). `torrent_enabled` kapalıyken hiçbiri yüklenmez ve kayıtlara
+/// dokunulmaz. Kısmi dosya seçimi kayıtlı `torrent_files`'tan motora aynen
+/// geçer (`torrent_saved_selection`); zamanlanmış kayıt `Queued` kalır,
+/// motoru duraklatılmış yüklenir ve ticker zamanı gelince başlatır.
 pub fn resume_torrents(state: &Arc<AppState>) {
-    let pending: Vec<(String, String, std::path::PathBuf, String, Option<String>)> = {
+    if !state.settings().torrent_enabled {
+        return;
+    }
+    let pending: Vec<String> = {
         let store = state.store.lock().unwrap();
         store
             .items
             .iter()
-            .filter(|d| d.kind == Kind::Torrent && d.status != Status::Completed)
-            .filter_map(|d| {
-                d.source.clone().map(|source| {
-                    (
-                        d.id.clone(),
-                        source,
-                        d.dir.clone(),
-                        d.filename.clone(),
-                        d.not_before.clone(),
-                    )
-                })
-            })
+            .filter(|d| d.kind == Kind::Torrent)
+            .map(|d| d.id.clone())
             .collect()
     };
     if pending.is_empty() {
@@ -1990,13 +2094,24 @@ pub fn resume_torrents(state: &Arc<AppState>) {
     }
     let state = state.clone();
     tauri::async_runtime::spawn(async move {
-        for (id, source, dir, filename, not_before) in pending {
-            // Kullanıcı duraklatması da gelecekteki notBefore da motoru
-            // duraklatılmış yükler; ikincisi zamanı gelince ticker başlatır.
-            let paused = state
-                .item(&id)
-                .map(|d| d.status == Status::Paused || not_before_in_future(not_before.as_deref()))
-                .unwrap_or(false);
+        for id in pending {
+            let Some(fresh) = state.item(&id) else {
+                continue;
+            };
+            let Some(source) = fresh.source.clone() else {
+                continue;
+            };
+            let action = torrent_resume_action(
+                fresh.status,
+                not_before_in_future(fresh.not_before.as_deref()),
+                state.settings().torrent_enabled,
+            );
+            if action == ResumeAction::Skip {
+                continue;
+            }
+            let loaded_status = fresh.status;
+            let record_status = torrent_record_status_after_load(action, loaded_status);
+            let files = torrent_saved_selection(fresh.torrent_files.as_deref());
             if let Err(err) = state
                 .torrent
                 .add(
@@ -2005,17 +2120,23 @@ pub fn resume_torrents(state: &Arc<AppState>) {
                     TorrentJob {
                         id: id.clone(),
                         source: &source,
-                        dir,
-                        name: Some(filename),
-                        start_paused: paused,
-                        files: None,
+                        dir: fresh.dir.clone(),
+                        name: Some(fresh.filename.clone()),
+                        start_paused: action != ResumeAction::LoadRunning,
+                        record_status,
+                        files,
                     },
                 )
                 .await
             {
+                // Yükleme sırasında kullanıcı kaydı değiştirdiyse (örn. iptal
+                // ettiyse) onu ezme: yalnız hâlâ yüklendiği durumdaki kaydı
+                // Failed işaretle.
                 state.update_item(&id, |d| {
-                    d.status = Status::Failed;
-                    d.error = Some(format!("Torrent yeniden yüklenemedi: {err}"));
+                    if d.status == loaded_status {
+                        d.status = Status::Failed;
+                        d.error = Some(format!("Torrent yeniden yüklenemedi: {err}"));
+                    }
                 });
             }
         }
@@ -2263,6 +2384,157 @@ mod tests {
             "notBefore yoksa due degil (Queued filtresi)"
         );
         assert!(!not_before_due(Some("bozuk"), epoch));
+    }
+
+    /// Faz A1 durum tablosu: tüm durum × notBefore × torrent_enabled
+    /// kombinasyonları. İptal/tamamlanmış asla motora girmez, motor kapalıyken
+    /// hiçbiri girmez, Paused/Failed trafik kapalı yüklenir, zamanlanmış
+    /// kayıt zamanı gelene dek scheduled yüklenir.
+    #[test]
+    fn torrent_resume_tablosu_tum_kombinasyonlar() {
+        use ResumeAction::*;
+        let all = [
+            Status::Queued,
+            Status::Downloading,
+            Status::Paused,
+            Status::Completed,
+            Status::Failed,
+            Status::Cancelled,
+        ];
+        // Motor kapalıyken: durum ve notBefore ne olursa olsun hepsi Skip.
+        for status in all {
+            for future in [false, true] {
+                assert_eq!(
+                    torrent_resume_action(status, future, false),
+                    Skip,
+                    "motor kapaliyken {status:?} future={future}"
+                );
+            }
+        }
+        // Motor açıkken, notBefore gelecekte değil.
+        for (status, expected) in [
+            (Status::Queued, LoadRunning),
+            (Status::Downloading, LoadRunning),
+            (Status::Paused, LoadPaused),
+            (Status::Completed, Skip),
+            (Status::Failed, LoadPaused),
+            (Status::Cancelled, Skip),
+        ] {
+            assert_eq!(
+                torrent_resume_action(status, false, true),
+                expected,
+                "{status:?} future=false"
+            );
+        }
+        // Motor açıkken, notBefore gelecekte.
+        for (status, expected) in [
+            (Status::Queued, LoadPausedScheduled),
+            (Status::Downloading, LoadPausedScheduled),
+            // Kullanıcı duraklatması baskın: gelecek notBefore onu scheduled yapmaz.
+            (Status::Paused, LoadPaused),
+            (Status::Completed, Skip),
+            (Status::Failed, LoadPaused),
+            (Status::Cancelled, Skip),
+        ] {
+            assert_eq!(
+                torrent_resume_action(status, true, true),
+                expected,
+                "{status:?} future=true"
+            );
+        }
+    }
+
+    /// Yükleme sonrası kayıt durumu (saf): zamanlanmış `Queued` kalır
+    /// (ticker ancak öyle başlatır), motoru kapalı yüklenen `Failed`
+    /// `Failed` kalır, kullanıcı `Paused`'ı `Paused` kalır.
+    #[test]
+    fn torrent_yukleme_sonrasi_kayit_durumu() {
+        use ResumeAction::*;
+        // Scheduled: motor paused ama kayıt Queued (A3 regresyonu).
+        assert_eq!(
+            torrent_record_status_after_load(LoadPausedScheduled, Status::Queued),
+            Status::Queued
+        );
+        assert_eq!(
+            torrent_record_status_after_load(LoadPausedScheduled, Status::Downloading),
+            Status::Queued
+        );
+        // Zamanı gelmiş/geçersiz notBefore ile çalışanlar Downloading.
+        assert_eq!(
+            torrent_record_status_after_load(LoadRunning, Status::Queued),
+            Status::Downloading
+        );
+        assert_eq!(
+            torrent_record_status_after_load(LoadRunning, Status::Downloading),
+            Status::Downloading
+        );
+        // Trafik kapalı yüklenenler: Paused korunur, Failed Failed kalır.
+        assert_eq!(
+            torrent_record_status_after_load(LoadPaused, Status::Paused),
+            Status::Paused
+        );
+        assert_eq!(
+            torrent_record_status_after_load(LoadPaused, Status::Failed),
+            Status::Failed
+        );
+        // Skip kayda dokunmaz.
+        for status in [Status::Completed, Status::Cancelled, Status::Paused] {
+            assert_eq!(torrent_record_status_after_load(Skip, status), status);
+        }
+        // Tablo + kayıt kararı birlikte: scheduled kayıt LoadPausedScheduled
+        // → Queued; yani ticker'ın `Queued && due` filtresi onu görebilir.
+        let action = torrent_resume_action(Status::Queued, true, true);
+        assert_eq!(action, LoadPausedScheduled);
+        assert_eq!(
+            torrent_record_status_after_load(action, Status::Queued),
+            Status::Queued
+        );
+    }
+
+    /// Kayıtlı seçimden motora giden indeksler (saf): hepsi → None, kısmi →
+    /// dahil indeksler, liste yok/boş → None, hiçbiri dahil değilse savunmacı
+    /// olarak en küçük dosya (açılışta tüm arşiv başlamasın diye).
+    #[test]
+    fn torrent_kayitli_secimden_indeksler() {
+        let dosya = |index: usize, length: u64, included: bool| TorrentFile {
+            index,
+            path: format!("dosya-{index}"),
+            length,
+            included,
+        };
+        // Liste yok ve boş liste: seçim bilgisi yok, hepsi.
+        assert_eq!(torrent_saved_selection(None), None);
+        assert_eq!(torrent_saved_selection(Some(&[])), None);
+        // Hepsi dahil (tek dosya dahil): None = hepsi.
+        assert_eq!(torrent_saved_selection(Some(&[dosya(0, 10, true)])), None);
+        assert_eq!(
+            torrent_saved_selection(Some(&[dosya(0, 10, true), dosya(1, 20, true)])),
+            None
+        );
+        // Kısmi seçim korunur (A1): yalnız dahil indeksler, sıralı.
+        assert_eq!(
+            torrent_saved_selection(Some(&[
+                dosya(0, 10, false),
+                dosya(1, 20, true),
+                dosya(2, 30, false),
+                dosya(3, 40, true),
+            ])),
+            Some(vec![1, 3])
+        );
+        // Hiçbiri dahil değilse: en küçük dosya (boyut, sonra indeks).
+        assert_eq!(
+            torrent_saved_selection(Some(&[
+                dosya(0, 100, false),
+                dosya(1, 10, false),
+                dosya(2, 50, false),
+            ])),
+            Some(vec![1])
+        );
+        assert_eq!(
+            torrent_saved_selection(Some(&[dosya(2, 10, false), dosya(1, 10, false)])),
+            Some(vec![1]),
+            "boyut esitse en kucuk indeks"
+        );
     }
 
     /// Kapanış yolu: çalışanlar `Queued`'ya çekilir; baytlar, segmentler ve
