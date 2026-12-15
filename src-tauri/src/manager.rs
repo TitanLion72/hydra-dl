@@ -126,6 +126,11 @@ fn not_before_due(not_before: Option<&str>, now_epoch: i64) -> bool {
 ///   için yine `LoadPausedScheduled` (kayıt `Queued`'ya döner, zamanında başlar).
 /// - Kullanıcı `Paused`'ında gelecekteki `not_before` tabloyu değiştirmez:
 ///   duraklatma baskındır, ticker yalnız `Queued` kayıtlara bakar.
+/// - **Seçim penceresi (Faz F3/R2)**: `Downloading` + seçim bilinmiyor
+///   (`torrent_files` yok/boş — motor yüklemesi hiç tamamlanmamış) →
+///   `LoadPaused`. Seçim bilinmeden koşulsuz başlatmak tüm arşivi
+///   kendiliğinden indirirdi; kayıt `Paused` kalır, kullanıcı gözden
+///   geçirip elle `resume` eder. Diğer durumlar/konumlar aynen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResumeAction {
     Skip,
@@ -138,6 +143,7 @@ fn torrent_resume_action(
     status: Status,
     not_before_future: bool,
     torrent_enabled: bool,
+    selection_known: bool,
 ) -> ResumeAction {
     if !torrent_enabled {
         return ResumeAction::Skip;
@@ -145,6 +151,7 @@ fn torrent_resume_action(
     match status {
         Status::Completed | Status::Cancelled => ResumeAction::Skip,
         Status::Paused | Status::Failed => ResumeAction::LoadPaused,
+        Status::Downloading if !selection_known => ResumeAction::LoadPaused,
         Status::Queued | Status::Downloading => {
             if not_before_future {
                 ResumeAction::LoadPausedScheduled
@@ -189,10 +196,13 @@ enum PostLoadAlign {
     PauseEngine,
 }
 
-fn torrent_post_load_align(current: Status, intended: Status) -> PostLoadAlign {
+fn torrent_post_load_align(current: Option<Status>, intended: Status) -> PostLoadAlign {
     match current {
-        Status::Cancelled => PostLoadAlign::RemoveEngine,
-        Status::Paused if intended != Status::Paused => PostLoadAlign::PauseEngine,
+        // Faz F3/R2 silme yarışı: kayıt yükleme sürerken silindiyse
+        // (`None`) sahipsiz motor girişi kalmasın — kaldır (dosyalar kalır).
+        None => PostLoadAlign::RemoveEngine,
+        Some(Status::Cancelled) => PostLoadAlign::RemoveEngine,
+        Some(Status::Paused) if intended != Status::Paused => PostLoadAlign::PauseEngine,
         _ => PostLoadAlign::Keep,
     }
 }
@@ -200,11 +210,10 @@ fn torrent_post_load_align(current: Status, intended: Status) -> PostLoadAlign {
 /// Yükleme sonrası motor hizalaması (R2): güncel kaydı oku, kullanıcı
 /// iptal/duraklatması motor girişine de yansısın. Hata yolundaki
 /// mevcut koruma (`resume_torrents` Failed dalı) aynen kalır; bu,
-/// başarı yolunun karşılığıdır.
+/// başarı yolunun karşılığıdır. Kayıt silinmişse (`None`) motor girişi
+/// kaldırılır (Faz F3/R2): dosyalar kalır, sahipsiz giriş kalmaz.
 async fn align_torrent_after_load(state: &Arc<AppState>, id: &str, intended: Status) {
-    let Some(current) = state.item(id).map(|d| d.status) else {
-        return;
-    };
+    let current = state.item(id).map(|d| d.status);
     match torrent_post_load_align(current, intended) {
         PostLoadAlign::Keep => {}
         PostLoadAlign::RemoveEngine => {
@@ -2189,6 +2198,24 @@ fn pause_item(store: &mut Store, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Torrent pause planı — **saf** (Faz F3/R2 handlesız pause): motor
+/// girişi yoksa (yükleme arkada hâlâ sürüyor) motor çağrısı hata verir;
+/// onun yerine kayıt `Paused` işaretlenir ve yükleme bitince R2
+/// hizalaması (`align_torrent_after_load`) Paused'ı motora da yansıtır.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TorrentPausePlan {
+    PauseEngine,
+    MarkPausedOnly,
+}
+
+fn torrent_pause_plan(has_handle: bool) -> TorrentPausePlan {
+    if has_handle {
+        TorrentPausePlan::PauseEngine
+    } else {
+        TorrentPausePlan::MarkPausedOnly
+    }
+}
+
 pub async fn pause(state: &Arc<AppState>, id: &str) -> Result<(), String> {
     let kind = state.item(id).map(|d| d.kind).ok_or("Indirme bulunamadi")?;
     if kind == Kind::Torrent {
@@ -2196,7 +2223,20 @@ pub async fn pause(state: &Arc<AppState>, id: &str) -> Result<(), String> {
         if !matches!(current, Some(Status::Downloading) | Some(Status::Queued)) {
             return Err("Bu durumda duraklatılamaz".into());
         }
-        state.torrent.pause(state, id).await?;
+        match torrent_pause_plan(state.torrent.has_handle(id).await) {
+            TorrentPausePlan::PauseEngine => {
+                state.torrent.pause(state, id).await?;
+            }
+            TorrentPausePlan::MarkPausedOnly => {
+                // Handlesız pause (F3/R2): hata döndürme, kaydı Paused
+                // işaretle — arkada biten yükleme R2 hizalamasıyla
+                // Paused'ı korur (iptal/duraklatma ezilmez).
+                state.update_item(id, |item| {
+                    item.status = Status::Paused;
+                    item.speed_bps = 0;
+                });
+            }
+        }
         let saved = state.persist_critical();
         state.emit_downloads();
         return saved;
@@ -2707,10 +2747,18 @@ pub fn resume_torrents(state: &Arc<AppState>) {
             let Some(source) = fresh.source.clone() else {
                 continue;
             };
+            // Faz F3/R2 seçim penceresi: yalnız dolu kayıtlı liste
+            // "seçim biliniyor" sayılır (None/boş = yükleme hiç bitmemiş).
+            let selection_known = fresh
+                .torrent_files
+                .as_deref()
+                .map(|files| !files.is_empty())
+                .unwrap_or(false);
             let action = torrent_resume_action(
                 fresh.status,
                 not_before_in_future(fresh.not_before.as_deref()),
                 state.settings().torrent_enabled,
+                selection_known,
             );
             if action == ResumeAction::Skip {
                 continue;
@@ -3065,7 +3113,7 @@ mod tests {
         for status in all {
             for future in [false, true] {
                 assert_eq!(
-                    torrent_resume_action(status, future, false),
+                    torrent_resume_action(status, future, false, true),
                     Skip,
                     "motor kapaliyken {status:?} future={future}"
                 );
@@ -3081,7 +3129,7 @@ mod tests {
             (Status::Cancelled, Skip),
         ] {
             assert_eq!(
-                torrent_resume_action(status, false, true),
+                torrent_resume_action(status, false, true, true),
                 expected,
                 "{status:?} future=false"
             );
@@ -3097,9 +3145,41 @@ mod tests {
             (Status::Cancelled, Skip),
         ] {
             assert_eq!(
-                torrent_resume_action(status, true, true),
+                torrent_resume_action(status, true, true, true),
                 expected,
                 "{status:?} future=true"
+            );
+        }
+        // Faz F3/R2 seçim penceresi: Downloading + seçim bilinmiyor →
+        // LoadPaused (tüm arşiv kendiliğinden başlamaz; kullanıcı gözden
+        // geçirir). Seçim biliniyorsa ve diğer durumlarda tablo aynen.
+        assert_eq!(
+            torrent_resume_action(Status::Downloading, false, true, false),
+            LoadPaused,
+            "secimsiz Downloading guvenli varsayilana inmeli"
+        );
+        assert_eq!(
+            torrent_resume_action(Status::Downloading, true, true, false),
+            LoadPaused,
+            "secimsiz Downloading zamanlanmis bile olsa acilmamali"
+        );
+        assert_eq!(
+            torrent_resume_action(Status::Downloading, false, true, true),
+            LoadRunning,
+            "secim bilinen Downloading aynen surmeli"
+        );
+        for (status, future, expected) in [
+            (Status::Queued, false, LoadRunning),
+            (Status::Queued, true, LoadPausedScheduled),
+            (Status::Paused, false, LoadPaused),
+            (Status::Failed, false, LoadPaused),
+            (Status::Completed, false, Skip),
+            (Status::Cancelled, false, Skip),
+        ] {
+            assert_eq!(
+                torrent_resume_action(status, future, true, false),
+                expected,
+                "secim penceresi yalniz Downloading'i etkiler: {status:?}"
             );
         }
     }
@@ -3143,7 +3223,7 @@ mod tests {
         }
         // Tablo + kayıt kararı birlikte: scheduled kayıt LoadPausedScheduled
         // → Queued; yani ticker'ın `Queued && due` filtresi onu görebilir.
-        let action = torrent_resume_action(Status::Queued, true, true);
+        let action = torrent_resume_action(Status::Queued, true, true, true);
         assert_eq!(action, LoadPausedScheduled);
         assert_eq!(
             torrent_record_status_after_load(action, Status::Queued),
@@ -3241,35 +3321,65 @@ mod tests {
         );
         // Motor hizalaması: iptal → kaldır, duraklatma → durdur, diğerleri → dokunma.
         assert_eq!(
-            torrent_post_load_align(Status::Cancelled, Status::Downloading),
+            torrent_post_load_align(Some(Status::Cancelled), Status::Downloading),
             PostLoadAlign::RemoveEngine
         );
         assert_eq!(
-            torrent_post_load_align(Status::Paused, Status::Downloading),
+            torrent_post_load_align(Some(Status::Paused), Status::Downloading),
             PostLoadAlign::PauseEngine
         );
         assert_eq!(
-            torrent_post_load_align(Status::Paused, Status::Queued),
+            torrent_post_load_align(Some(Status::Paused), Status::Queued),
             PostLoadAlign::PauseEngine,
             "zamanli kayit duraklatildiysa ticker onu baslatmamali"
         );
         assert_eq!(
-            torrent_post_load_align(Status::Paused, Status::Paused),
+            torrent_post_load_align(Some(Status::Paused), Status::Paused),
             PostLoadAlign::Keep,
             "zaten duraklatilmis yukleme dokunma gerektirmez"
         );
         assert_eq!(
-            torrent_post_load_align(Status::Downloading, Status::Downloading),
+            torrent_post_load_align(Some(Status::Downloading), Status::Downloading),
             PostLoadAlign::Keep
         );
         assert_eq!(
-            torrent_post_load_align(Status::Queued, Status::Queued),
+            torrent_post_load_align(Some(Status::Queued), Status::Queued),
             PostLoadAlign::Keep
         );
         assert_eq!(
-            torrent_post_load_align(Status::Completed, Status::Downloading),
+            torrent_post_load_align(Some(Status::Completed), Status::Downloading),
             PostLoadAlign::Keep,
             "bitmis torrent refresh'te yol cozume devam etmeli"
+        );
+        // Faz F3/R2 silme yarışı: kayıt yoksa (yükleme sürerken silindi)
+        // sahipsiz motor girişi kaldırılır; amaçlanan durum ne olursa olsun.
+        for intended in [
+            Status::Downloading,
+            Status::Queued,
+            Status::Paused,
+            Status::Failed,
+        ] {
+            assert_eq!(
+                torrent_post_load_align(None, intended),
+                PostLoadAlign::RemoveEngine,
+                "silinmis kayit {intended:?} amacinda motoru kaldirtmali"
+            );
+        }
+    }
+
+    /// Faz F3/R2 handlesız pause: motor girişi yoksa hata yerine kayıt
+    /// Paused işaretlenir (MarkPausedOnly); girişi varsa motor duraklatılır.
+    #[test]
+    fn handlesiz_torrent_pause_kaydi_isaretler() {
+        assert_eq!(
+            torrent_pause_plan(false),
+            TorrentPausePlan::MarkPausedOnly,
+            "yuklemesi bitmemis torrent hata vermeden Paused isaretlenmeli"
+        );
+        assert_eq!(
+            torrent_pause_plan(true),
+            TorrentPausePlan::PauseEngine,
+            "motor girisi olan torrent motordan duraklatilmali"
         );
     }
 

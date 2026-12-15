@@ -865,6 +865,33 @@ async fn append_live_manifest(
     Ok(())
 }
 
+/// Manifestoyu verilen satırlarla yeniden yazar (Faz F3/R6): kesilmiş
+/// kuyruk ve yinelenen satırlar diskten düşer, yalnız geçerli önek kalır.
+/// Önce geçici ada yazıp rename eder (yarım manifesto bırakmaz);
+/// best-effort — hata yalnız loglanır, oturum yüklemesi yine de sürer.
+async fn rewrite_live_manifest(parts_dir: &Path, valid: &[(usize, u64, LiveKey)]) {
+    let mut text = String::new();
+    for (index, len, (hash, range)) in valid {
+        let filename = part_path(parts_dir, *index)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let line = serde_json::json!({"i": index, "n": len, "f": filename, "h": hash, "r": range});
+        text.push_str(&line.to_string());
+        text.push('\n');
+    }
+    let target = parts_dir.join(LIVE_MANIFEST);
+    let temp = parts_dir.join(format!("{LIVE_MANIFEST}.tmp"));
+    if let Err(err) = tokio::fs::write(&temp, text.as_bytes()).await {
+        eprintln!("[hydra] canlı manifesto yeniden yazılamadı: {err}");
+        return;
+    }
+    if let Err(err) = tokio::fs::rename(&temp, &target).await {
+        eprintln!("[hydra] canlı manifesto taşınamadı: {err}");
+        let _ = tokio::fs::remove_file(&temp).await;
+    }
+}
+
 /// Canlı oturum durumu: görülmüş segmentler + sonraki yazma indeksi +
 /// yazılan bayt toplamı.
 struct LiveSession {
@@ -928,15 +955,18 @@ async fn load_live_session(parts_dir: &Path) -> LiveSession {
         };
     }
 
-    // İndekse göre ilk girdi kazanır (yinelenen satır savunması).
+    // İndekse göre SON girdi kazanır (Faz F3/R6 savunması): eski onarım
+    // akışı aynı indekse yinelenen satır bırakmış olabilir; dosya sırası
+    // (kararlı sıralama korur) son yazılanı geçerli sayar, diğerleri göçer.
     manifest.sort_by_key(|(index, _, _)| *index);
     let mut by_index: std::collections::HashMap<usize, (u64, LiveKey)> =
         std::collections::HashMap::new();
     for (index, len, key) in manifest {
-        by_index.entry(index).or_insert((len, key));
+        by_index.insert(index, (len, key));
     }
 
     let mut seen: std::collections::HashSet<LiveKey> = std::collections::HashSet::new();
+    let mut valid: Vec<(usize, u64, LiveKey)> = Vec::new();
     let mut written_bytes = 0u64;
     let mut index = 0usize;
     while let Some((len, key)) = by_index.get(&index) {
@@ -944,8 +974,20 @@ async fn load_live_session(parts_dir: &Path) -> LiveSession {
             break; // eksik/bozuk/boyutu uymayan segment: ön ek burada kesilir
         }
         seen.insert(key.clone());
+        valid.push((index, disk[&index], key.clone()));
         written_bytes += len;
         index += 1;
+    }
+    // Faz F3/R6 manifesto bütünlüğü: geçerli öneki belirledikten sonra
+    // manifesto dosyasını da yalnız geçerli satırlarla yeniden yaz. Kesik
+    // kuyruk (ilk bozuk indeks ve sonrası) manifestoda kalırsa sonraki
+    // devam aynı indeksi o eski satırla eşleştirip segmenti yineler
+    // (ACDCE senaryosu). Yazım best-effort: hata oturumu bozmaz (sonraki
+    // yüklemede aynı kesme kuralı yeniden uygulanır). Önek boşsa dosya
+    // korunur: boş manifesto "hiç kayıt yok" legacy yolunu tetiklerdi;
+    // kesme kuralı her yüklemede zaten yeniden uygulanır.
+    if !valid.is_empty() {
+        rewrite_live_manifest(parts_dir, &valid).await;
     }
     LiveSession {
         seen,
@@ -1515,6 +1557,132 @@ mod tests {
             "B yarim haliyle kalmamali, yeniden inmeli"
         );
         assert_eq!(&merged[32..48], &vec![3u8; 16][..], "C index 2");
+    }
+
+    /// Faz F3/R6 (Astra senaryosu): A,B kayıtlı; B'nin disk boyutu bozuldu
+    /// (16→8). Pencere C,D iken onarım A,C,D üretir (B atlanır — mevcut
+    /// politika korunur) ama manifesto B satırını tutmamalı; sonraki devam
+    /// E ile A,C,D,E olur, C yinelenmez ve manifesto 4 tekil indeks taşır.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn bozuk_segment_onarimi_manifestoyu_kesmeli_ve_segment_yinelememeli() {
+        let cd = "#EXTM3U\n#EXTINF:2.0,\nhttp://{addr}/seg3.ts\n#EXTINF:2.0,\nhttp://{addr}/seg4.ts\n#EXT-X-ENDLIST\n";
+        let e = "#EXTM3U\n#EXTINF:2.0,\nhttp://{addr}/seg5.ts\n#EXT-X-ENDLIST\n";
+        // Her `indir` çağrısı playlist'i iki kez yoklar (ilk çözüm + canlı
+        // yoklama); sıralı liste bu tüketimi aynen izler.
+        let url = senaryo_sunucusu(vec![cd.into(), cd.into(), e.into()]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let parts = dir.path().join("parts");
+        tokio::fs::create_dir_all(&parts).await.unwrap();
+        let base = url
+            .rsplit_once('/')
+            .map(|(b, _)| b)
+            .unwrap_or("http://127.0.0.1");
+        // A tam, B kayıtlı (16) ama diskte 8 bayt (bozulmuş).
+        tokio::fs::write(part_path(&parts, 0), vec![1u8; 16])
+            .await
+            .unwrap();
+        tokio::fs::write(part_path(&parts, 1), vec![2u8; 8])
+            .await
+            .unwrap();
+        for (index, _byte) in [(0usize, 1u8), (1usize, 2u8)] {
+            let segment = HlsSegment {
+                url: format!("{base}/seg{}.ts", index + 1),
+                key: None,
+                range: None,
+            };
+            append_live_manifest(&parts, index, &segment, 16)
+                .await
+                .unwrap();
+        }
+
+        let merged = indir(&parts, &url).await;
+        assert_eq!(merged.len(), 48, "onarım A,C,D üretmeli (B atlandı)");
+        assert_eq!(&merged[0..16], &vec![1u8; 16][..], "A korunmalı");
+        assert_eq!(&merged[16..32], &vec![3u8; 16][..], "C index 1'e yazılmalı");
+        assert_eq!(
+            &merged[32..48],
+            &vec![4u8; 16][..],
+            "D index 2'ye yazılmalı"
+        );
+
+        // Kesik kuyruk manifestoda kalmamalı: 3 satır, tekil indeksler.
+        let text = tokio::fs::read_to_string(parts.join(LIVE_MANIFEST))
+            .await
+            .unwrap();
+        let satirlar: Vec<(usize, u64, LiveKey)> =
+            text.lines().filter_map(parse_live_manifest_line).collect();
+        assert_eq!(satirlar.len(), 3, "manifesto yalnız A,C,D taşımalı: {text}");
+        let indeksler: Vec<usize> = satirlar.iter().map(|(i, _, _)| *i).collect();
+        assert_eq!(indeksler, vec![0, 1, 2], "tekil ve sıralı indeksler");
+
+        // Sonraki devam E: A,C,D,E — C yinelenmemeli (ACDCE regresyonu).
+        let merged = indir(&parts, &url).await;
+        assert_eq!(merged.len(), 64, "devam A,C,D,E üretmeli");
+        assert_eq!(&merged[0..16], &vec![1u8; 16][..], "A");
+        assert_eq!(&merged[16..32], &vec![3u8; 16][..], "C bir kez");
+        assert_eq!(&merged[32..48], &vec![4u8; 16][..], "D");
+        assert_eq!(&merged[48..64], &vec![5u8; 16][..], "E index 3");
+        let text = tokio::fs::read_to_string(parts.join(LIVE_MANIFEST))
+            .await
+            .unwrap();
+        let satirlar: Vec<(usize, u64, LiveKey)> =
+            text.lines().filter_map(parse_live_manifest_line).collect();
+        assert_eq!(satirlar.len(), 4, "manifesto 4 satır taşımalı: {text}");
+        let mut indeksler: Vec<usize> = satirlar.iter().map(|(i, _, _)| *i).collect();
+        indeksler.dedup();
+        assert_eq!(indeksler, vec![0, 1, 2, 3], "4 tekil indeks");
+    }
+
+    /// Faz F3/R6: aynı indeks için manifesto yüklemede SON satır geçerli
+    /// sayılır ve kesik kuyruk dosyadan da düşer (yinelenen satır göçü).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn canli_manifesto_son_satir_kazanir_ve_kuyruk_temizlenir() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = dir.path().join("parts");
+        tokio::fs::create_dir_all(&parts).await.unwrap();
+        tokio::fs::write(part_path(&parts, 0), vec![1u8; 16])
+            .await
+            .unwrap();
+        let dogru = HlsSegment {
+            url: "https://x/seg1.ts".into(),
+            key: None,
+            range: None,
+        };
+        let eski = format!(
+            "{{\"i\":0,\"n\":999,\"f\":\"seg-00000.part\",\"h\":\"{hash}\",\"r\":null}}\n",
+            hash = "deadbeefdeadbeef"
+        );
+        tokio::fs::write(parts.join(LIVE_MANIFEST), eski)
+            .await
+            .unwrap();
+        append_live_manifest(&parts, 0, &dogru, 16).await.unwrap();
+        // Kuyruk artığı: girdisi olan ama dosyası olmayan indeks 1.
+        let artik = HlsSegment {
+            url: "https://x/seg2.ts".into(),
+            key: None,
+            range: None,
+        };
+        append_live_manifest(&parts, 1, &artik, 16).await.unwrap();
+
+        let session = load_live_session(&parts).await;
+        assert_eq!(session.next_index, 1, "yalnız geçerli önek sürmeli");
+        assert_eq!(session.written_bytes, 16);
+        assert!(
+            session.seen.contains(&live_key(&dogru)),
+            "son satırın anahtarı görüldü sayılmalı"
+        );
+        assert!(!session.seen.contains(&live_key(&artik)));
+
+        let text = tokio::fs::read_to_string(parts.join(LIVE_MANIFEST))
+            .await
+            .unwrap();
+        let satirlar: Vec<(usize, u64, LiveKey)> =
+            text.lines().filter_map(parse_live_manifest_line).collect();
+        assert_eq!(
+            satirlar,
+            vec![(0, 16, live_key(&dogru))],
+            "manifesto tek geçerli satıra inmeli: {text}"
+        );
     }
 
     const MASTER: &str = "#EXTM3U\n\

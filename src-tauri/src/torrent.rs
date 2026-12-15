@@ -595,6 +595,12 @@ impl TorrentEngine {
         self.handles.lock().await.contains_key(id)
     }
 
+    /// Motor girişi (handle) var mı? (Faz F3/R2 handlesız pause kararı:
+    /// yükleme arkada sürerken kayıt henüz motorda olmayabilir.)
+    pub async fn has_handle(&self, id: &str) -> bool {
+        self.has(id).await
+    }
+
     pub async fn shutdown(&self) {
         let session = self.session.lock().await.take();
         if let Some(session) = session {
@@ -1093,6 +1099,12 @@ mod tests {
         let engine = TorrentEngine::new();
         assert!(!engine.handles.lock().await.contains_key("yok"));
         assert!(!engine.has("yok").await);
+        // Faz F3/R2: handlesız pause kararı bu sorguya dayanır — boş
+        // motorda hiç handle yok, kayıt "yüklendi" sayılmamalı.
+        assert!(
+            !engine.has_handle("yok").await,
+            "yuklemesi bitmemis torrent handlesiz gorunmeli"
+        );
     }
 
     #[test]
