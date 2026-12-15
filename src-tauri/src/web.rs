@@ -411,6 +411,27 @@ async fn get_settings(State(state): State<Arc<AppState>>) -> Json<Settings> {
     Json(state.settings())
 }
 
+/// Capture sunucusunun dar ayar yanıtı (R4): eklenti paneli ayarların
+/// yalnız `downloadDir` alanını okur (`extension/panel.js:507-518` gösterir
+/// ve `payload.dir`'e yazar; ayrıca `shared.js:231` `hydraSettings` tam
+/// gövdeyi iletir ama panel başka alana dokunmaz). Tam `Settings`
+/// (`webToken`, `proxyUrl` dahil) yalnız web sunucusunda kalır.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureSettingsDto {
+    pub download_dir: PathBuf,
+}
+
+pub fn capture_settings_dto(settings: &Settings) -> CaptureSettingsDto {
+    CaptureSettingsDto {
+        download_dir: settings.download_dir.clone(),
+    }
+}
+
+async fn get_capture_settings(State(state): State<Arc<AppState>>) -> Json<CaptureSettingsDto> {
+    Json(capture_settings_dto(&state.settings()))
+}
+
 /// Ayarları dışa aktarır (telefon/istemci dosya olarak indirir).
 ///
 /// **`includeToken=1`** yalnız açıkça istenirse erişim anahtarını dosyaya koyar;
@@ -499,10 +520,8 @@ async fn put_settings(
     Json(settings): Json<Settings>,
 ) -> Response {
     let previous = state.settings();
-    // G5: web sunucusu bu kayıtta ilk kez açılıyor ve token boşsa güvenli
-    // anahtar üretilir (yalnız kapalı→açık geçişi; bkz. store).
-    let mut settings = settings;
-    crate::store::ensure_web_token_on_enable(&previous, &mut settings);
+    // R5: token garantisi ortak katmanda (`manager::save_settings`);
+    // burada ikinci kez üretilmez — içe aktarma yolu da aynı garantiyi alır.
     match manager::save_settings(&state, settings) {
         Ok(saved) => {
             // Kayıt senkron doğrulandı (Faz A7); sunucu yeniden başlatma
@@ -952,7 +971,7 @@ pub fn capture_router(state: Arc<AppState>) -> Router {
         .route("/health", get(health))
         .route("/probe", post(probe))
         .route("/add", get(add_get).post(add))
-        .route("/settings", get(get_settings))
+        .route("/settings", get(get_capture_settings))
         .with_state(state)
 }
 
@@ -2049,7 +2068,7 @@ mod tests {
             ".route(\"/health\", get(health))",
             ".route(\"/probe\", post(probe))",
             ".route(\"/add\", get(add_get).post(add))",
-            ".route(\"/settings\", get(get_settings))",
+            ".route(\"/settings\", get(get_capture_settings))",
         ] {
             assert!(
                 capture_body.contains(allowed),
@@ -2090,6 +2109,35 @@ mod tests {
                 "yol tam yonlendiricide kalmali: {forbidden}"
             );
         }
+    }
+
+    /// R4: capture DTO yalnız panelin okuduğu `downloadDir`'i taşır;
+    /// `webToken`/`proxyUrl` gibi sırlar capture gövdesine girmez.
+    #[test]
+    fn capture_ayar_dto_sadece_download_dir_tasir() {
+        let settings = Settings {
+            download_dir: PathBuf::from("C:/ornek/Indirilenler"),
+            web_token: "gizli-token".into(),
+            proxy_url: "http://127.0.0.1:8080".into(),
+            ..Settings::default()
+        };
+        let value = serde_json::to_value(capture_settings_dto(&settings)).unwrap();
+        let object = value.as_object().unwrap();
+        assert_eq!(object.len(), 1, "DTO tek alan taşımalı: {object:?}");
+        let indirilen = value
+            .get("downloadDir")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .replace('\\', "/");
+        assert_eq!(
+            indirilen, "C:/ornek/Indirilenler",
+            "downloadDir aynen gelmeli (ayraç normalize)"
+        );
+        for yasak in ["webToken", "proxyUrl", "webPort", "ytdlpPath"] {
+            assert!(!object.contains_key(yasak), "DTO'da {yasak} olmamalı");
+        }
+        let metin = value.to_string();
+        assert!(!metin.contains("gizli-token"), "token gövdeye sızmamalı");
     }
 
     #[test]

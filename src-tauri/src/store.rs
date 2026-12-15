@@ -396,6 +396,10 @@ struct WriteJob {
 struct WriterShared {
     enqueued: u64,
     written: u64,
+    /// En son yazma hatası (sıra no, hata metni). `written` yalnız başarılı
+    /// yazmada ilerler; hata buraya kaydedilir ve `wait_written`/`save_sync`
+    /// bunu çağırana döndürür (R7) — sessiz başarı yalanı yok.
+    last_error: Option<(u64, String)>,
     /// Yazıcı kanalı kapatıp çıktı (Store düştü): flush artık beklemez.
     closed: bool,
 }
@@ -450,15 +454,20 @@ impl StoreWriter {
                     if thread_shared.0.lock().unwrap().written >= job.seq {
                         continue;
                     }
-                    match write_state_file(&thread_base, &thread_path, &job.json) {
-                        Ok(()) => {}
-                        Err(e) => {
-                            eprintln!("[hydra] durum kaydedilemedi: {e}");
-                        }
-                    }
+                    let result = write_state_file(&thread_base, &thread_path, &job.json);
                     let (lock, cond) = &*thread_shared;
                     let mut guard = lock.lock().unwrap();
-                    guard.written = guard.written.max(job.seq);
+                    match result {
+                        Ok(()) => {
+                            guard.written = guard.written.max(job.seq);
+                        }
+                        Err(e) => {
+                            // R7: başarısız yazmada `written` ilerlemez;
+                            // hata saklanır, bekleyen `save_sync` Err döner.
+                            eprintln!("[hydra] durum kaydedilemedi: {e}");
+                            guard.last_error = Some((job.seq, e.to_string()));
+                        }
+                    }
                     cond.notify_all();
                 }
                 let (lock, cond) = &*thread_shared;
@@ -487,10 +496,28 @@ impl StoreWriter {
     }
 
     /// `target` sırasının (ya da daha yeninin) yazılmasını bekler.
-    fn wait_written(&self, target: u64) {
+    /// Yazma hatası saklandıysa ve hedefe ulaşılmadıysa `Err` döner (R7);
+    /// daha yeni bir iş başarıyla yazıldıysa hedef karşılanmış sayılır.
+    fn wait_written(&self, target: u64) -> std::io::Result<()> {
         let (lock, cond) = &*self.shared;
         let mut guard = lock.lock().unwrap();
-        while guard.written < target && !guard.closed {
+        loop {
+            if guard.written >= target {
+                return Ok(());
+            }
+            if let Some((seq, err)) = &guard.last_error {
+                if *seq >= target {
+                    return Err(std::io::Error::other(format!(
+                        "durum yazılamadı (sıra {seq}): {err}"
+                    )));
+                }
+            }
+            if guard.closed {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "durum yazıcısı kapalı",
+                ));
+            }
             guard = cond.wait(guard).unwrap();
         }
     }
@@ -690,10 +717,9 @@ impl Store {
     pub fn save_sync(&self) -> std::io::Result<()> {
         let json = self.snapshot_json()?;
         match self.writer.enqueue(json.clone()) {
-            Some(seq) => {
-                self.writer.wait_written(seq);
-                Ok(())
-            }
+            // R7: yazma başarısızsa hata burada yüzeye çıkar (eskiden
+            // `written` ilerlediği için başarı yalanı dönüyordu).
+            Some(seq) => self.writer.wait_written(seq),
             None => write_state_file(&self.base_dir, &self.state_path, &json),
         }
     }
@@ -701,9 +727,12 @@ impl Store {
     /// O ana kadar kuyruğa atılmış **en yeni** sürümün yazılmasını bekler.
     /// Yeni `save()` çağrıları gelirse bekleme onların da yazılmasını
     /// kapsayabilir (hedef, bekleme anındaki en yeni sıradır).
+    /// İmza gereği dönüş yok; yazma hatası yazıcıda loglanır (R7).
     pub fn flush(&self) {
         let target = self.writer.shared.0.lock().unwrap().enqueued;
-        self.writer.wait_written(target);
+        if target > 0 {
+            let _ = self.writer.wait_written(target);
+        }
     }
 
     pub fn find(&self, id: &str) -> Option<&Download> {
@@ -1083,6 +1112,37 @@ mod tests {
         let reloaded = Store::load(dir.path());
         assert_eq!(reloaded.settings.max_concurrent, 9);
         assert_eq!(reloaded.items[0].downloaded_bytes, 42);
+    }
+
+    /// R7: yazılamaz hedefte `save_sync` Err döner ve `written` ilerlemez;
+    /// engel kalkınca aynı store ile başarılı kayıt Ok döner.
+    #[test]
+    fn yazilamayan_secici_save_sync_hata_dondurur_ve_sira_ilerlemez() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path());
+        store.items.push(sample("a"));
+        // Geçici dosya yolunu dizin yap: yazıcı `fs::write` hatası alsın.
+        let tmp = dir.path().join("downloads.json.tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let err = store.save_sync().unwrap_err();
+        assert!(!err.to_string().is_empty(), "hata metni olmalı");
+        let shared = store.writer.shared.0.lock().unwrap();
+        assert_eq!(shared.written, 0, "başarısız yazmada written ilerlememeli");
+        assert_eq!(shared.enqueued, 1);
+        assert_eq!(
+            shared.last_error.as_ref().map(|(seq, _)| *seq),
+            Some(1),
+            "hata sıra numarasıyla saklanmalı"
+        );
+        drop(shared);
+
+        std::fs::remove_dir(&tmp).unwrap();
+        store.save_sync().unwrap();
+        let shared = store.writer.shared.0.lock().unwrap();
+        assert_eq!(shared.written, 2, "başarılı yazmada written ilerlemeli");
+        drop(shared);
+        assert_eq!(Store::load(dir.path()).items.len(), 1);
     }
 
     #[test]

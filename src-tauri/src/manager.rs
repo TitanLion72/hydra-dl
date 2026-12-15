@@ -161,6 +161,63 @@ fn torrent_resume_action(
 /// `Failed` kalır (hata arayüzde görünür; elle `resume` motoru açar),
 /// kullanıcı `Paused`'ı `Paused` kalır. `Skip`'te kayıt zaten yüklenmez,
 /// fonksiyon yalnızca savunmacı olarak girdiyi aynen döner.
+/// Motor `add` yazımında kayıt durumu — **saf** (R2).
+///
+/// Yükleme sürerken kullanıcı kaydı `Cancelled`/`Paused`/`Completed`
+/// yapmışsa kullanıcı isteği kazanır; koşulsuz `record_status` yazımı
+/// iptali ezip indirmeyi diriltirdi. Diğer durumlarda amaçlanan durum
+/// yazılır (mevcut davranış). `pub(crate)`: `torrent.rs` aynı kararı kullanır.
+pub(crate) fn torrent_status_after_add(current: Status, intended: Status) -> Status {
+    match current {
+        Status::Cancelled | Status::Completed | Status::Paused => current,
+        _ => intended,
+    }
+}
+
+/// Yükleme sonrası motor hizalama kararı — **saf** (R2).
+///
+/// Motor `add` döndükten sonra kayıt güncel durumu yeniden okunur:
+/// kullanıcı bu sırada iptal ettiyse motor girişi kaldırılır
+/// (`RemoveEngine`), duraklattıysa motor duraklatılır (`PauseEngine`).
+/// `Completed` hizalama gerektirmez (bitmiş torrent refresh'te yol çözer).
+/// Kayıt durumu `torrent_status_after_add` ile zaten korunduğu için
+/// burada yalnız motor tarafı düzeltilir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PostLoadAlign {
+    Keep,
+    RemoveEngine,
+    PauseEngine,
+}
+
+fn torrent_post_load_align(current: Status, intended: Status) -> PostLoadAlign {
+    match current {
+        Status::Cancelled => PostLoadAlign::RemoveEngine,
+        Status::Paused if intended != Status::Paused => PostLoadAlign::PauseEngine,
+        _ => PostLoadAlign::Keep,
+    }
+}
+
+/// Yükleme sonrası motor hizalaması (R2): güncel kaydı oku, kullanıcı
+/// iptal/duraklatması motor girişine de yansısın. Hata yolundaki
+/// mevcut koruma (`resume_torrents` Failed dalı) aynen kalır; bu,
+/// başarı yolunun karşılığıdır.
+async fn align_torrent_after_load(state: &Arc<AppState>, id: &str, intended: Status) {
+    let Some(current) = state.item(id).map(|d| d.status) else {
+        return;
+    };
+    match torrent_post_load_align(current, intended) {
+        PostLoadAlign::Keep => {}
+        PostLoadAlign::RemoveEngine => {
+            state.torrent.remove(state, id, false).await;
+        }
+        PostLoadAlign::PauseEngine => {
+            if let Err(err) = state.torrent.pause(state, id).await {
+                eprintln!("[hydra] yükleme sonrası torrent duraklatılamadı ({id}): {err}");
+            }
+        }
+    }
+}
+
 fn torrent_record_status_after_load(action: ResumeAction, loaded_status: Status) -> Status {
     match action {
         ResumeAction::Skip => loaded_status,
@@ -398,8 +455,15 @@ fn verify_state_on_disk(store: &Store) -> Result<(), String> {
         serde_json::from_str(&text).map_err(|e| format!("Durum dosyası doğrulanamadı: {e}"))?;
     let settings =
         serde_json::to_value(&store.settings).map_err(|e| format!("Durum doğrulanamadı: {e}"))?;
+    // Disk anlığı bitmiş kayıtlarda sırları temizler (store snapshot_json,
+    // Faz C1/G2) — doğrulama aynı kanonik temsille karşılaştırmalı, yoksa
+    // çerezli tamamlanmış kayıt varken her kritik kayıt yanlışlıkla hata verir.
+    let mut disk_items = store.items.clone();
+    for item in &mut disk_items {
+        item.clear_secrets_when_finished();
+    }
     let items =
-        serde_json::to_value(&store.items).map_err(|e| format!("Durum doğrulanamadı: {e}"))?;
+        serde_json::to_value(&disk_items).map_err(|e| format!("Durum doğrulanamadı: {e}"))?;
     if disk.get("settings") != Some(&settings) || disk.get("items") != Some(&items) {
         return Err(
             "Durum kaydedilemedi: diskteki kayıt bellekle uyuşmuyor (yazma doğrulanamadı)".into(),
@@ -1980,6 +2044,14 @@ async fn add_torrent(
         format: None,
         swarm: Some(crate::model::Swarm::default()),
         source: Some(source.to_string()),
+        // R2 seçim penceresi: metadata motora sorulmadan dosya listesi
+        // bilinemez; istenen indeksler de şemada alan bulamaz (model'e
+        // alan eklemek kapsam dışı). Bu yüzden ilk kritik kayıt
+        // `torrent_files: None` yazar; seçim motor `add` başarısında
+        // (torrent.rs) aynı kayıtla kalıcılaşır. Süreç bu aralıkta
+        // çökerse açılışta seçim "hepsi"ne döner — pencere bilinçli
+        // kabul edilir, kapatmak için indekslerin de diske yazılması
+        // gerekir (şema değişimi + migrasyon).
         torrent_files: None,
         retry: None,
         speed_limit_kbps: options.speed_limit_kbps,
@@ -2046,6 +2118,9 @@ async fn add_torrent(
         state.emit_downloads();
         return Err(err);
     }
+    // R2: ilk eklemede de yükleme sırasındaki kullanıcı iptal/duraklatması
+    // ezilmesin — motor girişi güncel kayıtla hizalansın.
+    align_torrent_after_load(state, &item.id, item.status).await;
     state.emit_downloads();
     let updated = state.item(&item.id).unwrap_or(item);
     Ok(updated.sanitized_for_api())
@@ -2455,8 +2530,21 @@ fn apply_settings_to_store(store: &mut Store, settings: Settings) -> Result<(), 
     Ok(())
 }
 
+/// Web token garantisi — **ortak katman** (R5): `save_settings` üzerinden
+/// geçen **her** yol (masaüstü komutu, web `PUT`, içe aktarma) kapalı→açık
+/// geçişinde boş token yerine güvenli anahtar üretir. Eskiden yalnız
+/// `web.rs put_settings` çağırıyordu; token'sız yedek ortak yoldan
+/// geri yüklenince web anahtarsız (auth atlanan) açılabiliyordu.
+/// İdempotenttir: mevcut token ezilmez, açıkken boş bırakılana dokunulmaz.
+fn apply_web_token_guarantee(previous: &Settings, next: &mut Settings) {
+    crate::store::ensure_web_token_on_enable(previous, next);
+}
+
 pub fn save_settings(state: &Arc<AppState>, mut settings: Settings) -> Result<Settings, String> {
     settings.normalize();
+    // R5: garanti burada, tek yerden (normalize sonrası token temizlenir).
+    let previous = state.settings();
+    apply_web_token_guarantee(&previous, &mut settings);
     if settings.download_dir.as_os_str().is_empty() {
         settings.download_dir = default_download_dir();
     }
@@ -2630,7 +2718,7 @@ pub fn resume_torrents(state: &Arc<AppState>) {
             let loaded_status = fresh.status;
             let record_status = torrent_record_status_after_load(action, loaded_status);
             let files = torrent_saved_selection(fresh.torrent_files.as_deref());
-            if let Err(err) = state
+            let add_result = state
                 .torrent
                 .add(
                     &state,
@@ -2645,8 +2733,15 @@ pub fn resume_torrents(state: &Arc<AppState>) {
                         files,
                     },
                 )
-                .await
-            {
+                .await;
+            // R2 başarı yolu: yükleme sürerken kullanıcı iptal/duraklatma
+            // yaptıysa motor girişini güncel kayıtla hizala (hata yolundaki
+            // koruma aşağıda aynen durur).
+            if add_result.is_ok() {
+                align_torrent_after_load(&state, &id, record_status).await;
+                continue;
+            }
+            if let Err(err) = add_result {
                 // Yükleme sırasında kullanıcı kaydı değiştirdiyse (örn. iptal
                 // ettiyse) onu ezme: yalnız hâlâ yüklendiği durumdaki kaydı
                 // Failed işaretle.
@@ -3100,6 +3195,136 @@ mod tests {
             Some(vec![1]),
             "boyut esitse en kucuk indeks"
         );
+    }
+
+    /// R2: yükleme sırasında kullanıcı isteği (Cancelled/Paused/Completed)
+    /// koşulsuz `record_status` yazımıyla ezilmez; motor hizalama kararı
+    /// iptalde kaldırma, duraklatmada motoru durdurma verir.
+    #[test]
+    fn yukleme_sirasindaki_kullanici_istegi_ezilmez() {
+        for intended in [
+            Status::Downloading,
+            Status::Queued,
+            Status::Paused,
+            Status::Failed,
+        ] {
+            assert_eq!(
+                torrent_status_after_add(Status::Cancelled, intended),
+                Status::Cancelled,
+                "iptal {intended:?} amacini ezmeli"
+            );
+            assert_eq!(
+                torrent_status_after_add(Status::Completed, intended),
+                Status::Completed
+            );
+        }
+        // Kullanıcı duraklatması her amaçta korunur.
+        for intended in [Status::Downloading, Status::Queued, Status::Failed] {
+            assert_eq!(
+                torrent_status_after_add(Status::Paused, intended),
+                Status::Paused,
+                "duraklatma {intended:?} amacini ezmeli"
+            );
+        }
+        // Normal akışlar (kullanıcı dokunmadı): amaçlanan durum yazılır.
+        assert_eq!(
+            torrent_status_after_add(Status::Queued, Status::Downloading),
+            Status::Downloading
+        );
+        assert_eq!(
+            torrent_status_after_add(Status::Paused, Status::Paused),
+            Status::Paused
+        );
+        assert_eq!(
+            torrent_status_after_add(Status::Failed, Status::Failed),
+            Status::Failed
+        );
+        // Motor hizalaması: iptal → kaldır, duraklatma → durdur, diğerleri → dokunma.
+        assert_eq!(
+            torrent_post_load_align(Status::Cancelled, Status::Downloading),
+            PostLoadAlign::RemoveEngine
+        );
+        assert_eq!(
+            torrent_post_load_align(Status::Paused, Status::Downloading),
+            PostLoadAlign::PauseEngine
+        );
+        assert_eq!(
+            torrent_post_load_align(Status::Paused, Status::Queued),
+            PostLoadAlign::PauseEngine,
+            "zamanli kayit duraklatildiysa ticker onu baslatmamali"
+        );
+        assert_eq!(
+            torrent_post_load_align(Status::Paused, Status::Paused),
+            PostLoadAlign::Keep,
+            "zaten duraklatilmis yukleme dokunma gerektirmez"
+        );
+        assert_eq!(
+            torrent_post_load_align(Status::Downloading, Status::Downloading),
+            PostLoadAlign::Keep
+        );
+        assert_eq!(
+            torrent_post_load_align(Status::Queued, Status::Queued),
+            PostLoadAlign::Keep
+        );
+        assert_eq!(
+            torrent_post_load_align(Status::Completed, Status::Downloading),
+            PostLoadAlign::Keep,
+            "bitmis torrent refresh'te yol cozume devam etmeli"
+        );
+    }
+
+    /// R5: ortak katman token garantisi — kapalı→açık+boş token'da üretilir,
+    /// içe aktarma zincirinde (apply_import → garanti) da aynı sonuç çıkar;
+    /// mevcut token ve "açıkken boş" durumu korunur.
+    #[test]
+    fn ortak_ayar_yolunda_token_garantisi() {
+        let previous = Settings::default(); // kapalı, token boş
+        let mut next = Settings {
+            web_enabled: true,
+            ..Default::default()
+        };
+        apply_web_token_guarantee(&previous, &mut next);
+        assert_eq!(
+            next.web_token.len(),
+            32,
+            "kapali->acik bos token uretilmeli"
+        );
+
+        // İçe aktarma: token'sız yedek (webEnabled=true) kapalı kurulumda.
+        let payload = serde_json::json!({
+            "format": crate::store::SETTINGS_FORMAT,
+            "version": crate::store::SETTINGS_EXPORT_VERSION,
+            "settings": { "webEnabled": true, "webPort": 6791 }
+        });
+        let report = crate::store::apply_import(&previous, &payload).unwrap();
+        let mut imported = report.settings;
+        assert!(imported.web_enabled && imported.web_token.is_empty());
+        apply_web_token_guarantee(&previous, &mut imported);
+        assert_eq!(
+            imported.web_token.len(),
+            32,
+            "import sonrasi da token uretilmeli"
+        );
+
+        // Mevcut token ezilmez; açıkken boş bırakılana dokunulmaz.
+        let acik = Settings {
+            web_enabled: true,
+            web_token: "benim-anahtarim".into(),
+            ..Default::default()
+        };
+        let mut mevcut = acik.clone();
+        apply_web_token_guarantee(&Settings::default(), &mut mevcut);
+        assert_eq!(mevcut.web_token, "benim-anahtarim");
+        let mut bos_acik = Settings {
+            web_enabled: true,
+            ..Default::default()
+        };
+        apply_web_token_guarantee(&acik, &mut bos_acik);
+        assert!(bos_acik.web_token.is_empty(), "acikken bosa dokunulmaz");
+        // Kapalı kalırsa üretim yok.
+        let mut kapali = Settings::default();
+        apply_web_token_guarantee(&previous, &mut kapali);
+        assert!(kapali.web_token.is_empty());
     }
 
     /// Kapanış yolu: çalışanlar `Queued`'ya çekilir; baytlar, segmentler ve
@@ -3631,6 +3856,30 @@ mod tests {
         apply_settings_to_store(&mut store, next).unwrap();
         let reloaded = Store::load(dir.path());
         assert_eq!(reloaded.settings.max_concurrent, 7);
+    }
+
+    /// R1 regresyonu (Astra doğrulama turu): çerezli Completed kayıt varken
+    /// kritik kayıt, diskte sır temizlendiği için BELLEKLE karşılaştırılırsa
+    /// yanlışlıkla hata verirdi. Doğrulama kanonik disk temsiliyle yapılır:
+    /// işlem başarılı olmalı, diskte çerez olmamalı, bellek korunmalı.
+    #[test]
+    fn kritik_kayit_cerezli_tamamlanmis_kayitta_basarisiz_olmaz() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path());
+        let mut done = sample("done-cookie");
+        done.status = Status::Completed;
+        done.cookie = Some("sid=gizli".into());
+        store.items.push(done);
+        let mut next = store.settings.clone();
+        next.max_concurrent = 7;
+        apply_settings_to_store(&mut store, next).unwrap();
+        // Disk: sır temizlenmiş, ayar kalıcı.
+        let text = std::fs::read_to_string(dir.path().join("downloads.json")).unwrap();
+        assert!(!text.contains("sid=gizli"), "cerez diske yazilmamali");
+        assert_eq!(Store::load(dir.path()).settings.max_concurrent, 7);
+        // Bellek: çerez Failed→resume için korunmaya devam eder (Completed'da
+        // bile bellek temizliği motor yollarının işidir; disk sınırı ayrı).
+        assert_eq!(store.items[0].cookie.as_deref(), Some("sid=gizli"));
     }
 
     /// Faz A9: toplu temizlik seçimi yalnız bitmiş durumları alır,

@@ -318,7 +318,10 @@ impl TorrentEngine {
             // Kayıt durumu işin `record_status`'undan gelir; `start_paused`
             // yalnız motoru etkiler (yukarıdaki `paused` seçeneği). Böylece
             // motoru duraklatılmış yüklenen zamanlanmış kayıt Queued kalır.
-            item.status = record_status;
+            // R2: yükleme sürerken kullanıcı Cancelled/Paused/Completed
+            // yaptıysa o istek kazanır (koşulsuz yazım iptali ezerdi);
+            // motor hizalaması manager'da `align_torrent_after_load`.
+            item.status = crate::manager::torrent_status_after_add(item.status, record_status);
             item.filename = resolved_name;
             item.total_bytes = selected;
             item.downloaded_bytes = stats.progress_bytes;
@@ -338,7 +341,13 @@ impl TorrentEngine {
                 resolved_path: None,
             },
         );
-        state.persist();
+        // R2: seçim (`torrent_files`) bu yazımla kalıcılaşır; senkron
+        // kritik kayıtla dönüş öncesi diske indiği kesinleşir (hata
+        // yalnız loglanır — motor çoktan çalışıyor, ekleme başarısız
+        // sayılamaz).
+        if let Err(err) = state.persist_critical() {
+            eprintln!("[hydra] torrent kaydı kritik yazılamadı: {err}");
+        }
         state.emit_downloads();
         Ok(())
     }
