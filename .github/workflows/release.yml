@@ -9,6 +9,11 @@ name: Release
 #   TAURI_SIGNING_PRIVATE_KEY        (anahtar dosyasinin icerigi)
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 #   TAURI_SIGNING_PUBLIC_KEY         (.pub icerigi; public, risksiz)
+# Bu secret'lar yalniz asagidaki `release` **environment**'ina baglidir
+# (G7): is bu ortama bagli calisir, ortam disindaki workflow'lar (PR CI
+# vb.) imzalama anahtarlarina erisemez. Ortamin koruma kurallari (gerekli
+# onaycilar, dallanma) repo ayarlarindan yonetilir; workflow yalniz
+# ortama baglanir. Ayrica bkz. SECURITY.md "Anahtar operasyonu".
 # Yerel akis (TTY parolali) aynen durur: node tools/release.mjs <surum>
 
 on:
@@ -37,6 +42,10 @@ jobs:
     name: İmzalı release (Windows)
     runs-on: windows-latest
     timeout-minutes: 60
+    # G7: imzalama yalniz korumali `release` ortaminda calisir. Ortam
+    # secret'lari (TAURI_SIGNING_*) repo ayarlarindaki bu ortama baglidir;
+    # ortam kurallari (onayci zorunlulugu vb.) workflow disinda yonetilir.
+    environment: release
 
     steps:
       - name: Depoyu al
@@ -70,6 +79,7 @@ jobs:
           "tag=v$v" >> $env:GITHUB_OUTPUT
 
       - name: İmzalı paketi derle (CI modu)
+        # Secret kapsamı: `release` environment'i (yukarıdaki `environment: release`).
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

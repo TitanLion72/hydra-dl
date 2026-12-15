@@ -68,11 +68,26 @@ const setWebPort = $<HTMLInputElement>("#set-web-port");
 const setWebToken = $<HTMLInputElement>("#set-web-token");
 const setWebTls = $<HTMLInputElement>("#set-web-tls");
 const webTokenWarning = $("#web-token-warning");
+const webTokenGenerated = $("#web-token-generated");
+const webStatusSummary = $("#web-status-summary");
 
-/** H4: web açık + (etkili) token boşsa kırmızı uyarı. Token yalnız
- *  `[A-Za-z0-9]` saklanabildiği için boşluk/işaretler de boş sayılır. */
+/** Token yalnız `[A-Za-z0-9]` saklanabildiği için boşluk/işaretler de boş sayılır. */
+function effectiveWebToken(): string {
+  return setWebToken.value.trim().replace(/[^A-Za-z0-9]/g, "");
+}
+
+/** G5: güvenli eşleştirme anahtarı (16 bayt rastgele → 32 hex karakter;
+ *  arka uç `store::generate_web_token` ile aynı biçimde). */
+function generateWebToken(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** H4 + G5: web açık + (etkili) token boşsa kırmızı uyarı; ayrıca erişim
+ *  kapsamı ve TLS durumu web bölümünde tek satırda görünür. */
 function refreshWebTokenWarning() {
-  const effectiveToken = setWebToken.value.trim().replace(/[^A-Za-z0-9]/g, "");
+  const effectiveToken = effectiveWebToken();
   const show = setWeb.checked && effectiveToken.length === 0;
   webTokenWarning.hidden = !show;
   if (show) {
@@ -80,6 +95,11 @@ function refreshWebTokenWarning() {
       "Uyarı: Web arayüzü açık ve erişim token'ı boş — aynı ağdaki herkes indirmeleri yönetebilir. Token belirle.",
     );
   }
+  webStatusSummary.textContent = `${t("Erişim durumu")}: ${
+    setWeb.checked ? t("LAN açık") : t("LAN kapalı")
+  } · ${effectiveToken.length > 0 ? t("token belirli") : t("token yok")} · ${
+    setWebTls.checked ? t("HTTPS açık") : t("HTTPS kapalı (http)")
+  }`;
 }
 const setTorrent = $<HTMLInputElement>("#set-torrent");
 const webUrl = $<HTMLInputElement>("#web-url");
@@ -190,6 +210,9 @@ function bindSettingsForm(
   if (!keep(setWebPort)) setWebPort.value = String(source.webPort);
   if (!keep(setWebToken)) setWebToken.value = source.webToken;
   if (!keep(setWebTls)) setWebTls.checked = source.webTls;
+  // G5 ipucu yalnız bu oturumda otomatik üretimde görünür; kayıtlı
+  // ayarları bağlarken (yeniden açılışta) gizli başlar.
+  webTokenGenerated.hidden = true;
   refreshWebTokenWarning();
   if (!keep(setTorrent)) setTorrent.checked = source.torrentEnabled;
   const web = appInfo?.web;
@@ -479,13 +502,28 @@ export function initSettings(d: SettingsDeps) {
   overlay.addEventListener("click", closeSettings);
   saveSettingsBtn.addEventListener("click", () => void saveSettings());
 
-  setWeb.addEventListener("change", refreshWebTokenWarning);
+  setWeb.addEventListener("change", () => {
+    // G5: yalnız kapalı→açık geçişinde (bu olay yalnız kullanıcı
+    // tıklamasında ateşlenir; programatik atama ateşlemez) ve token
+    // fiilen boşsa güvenli anahtar üretilir, alanda seçili gösterilir.
+    // Sunucu zaten açıkken token boş bırakılmışsa üretim yapılmaz —
+    // koşullu uyarı kalır. Arka uç aynı kuralı `PUT /settings`'de uygular.
+    if (setWeb.checked && effectiveWebToken().length === 0) {
+      setWebToken.value = generateWebToken();
+      markDirty(setWebToken);
+      webTokenGenerated.textContent = t(
+        "LAN ilk açılışında güvenli erişim token'ı üretildi — kopyalamak için alanı seçip kopyala. Bu token telefondan erişirken gerekir.",
+      );
+      webTokenGenerated.hidden = false;
+      setWebToken.select();
+    }
+    refreshWebTokenWarning();
+  });
+  setWebTls.addEventListener("change", refreshWebTokenWarning);
   setWebToken.addEventListener("input", refreshWebTokenWarning);
 
   $("#gen-token").addEventListener("click", () => {
-    const bytes = new Uint8Array(6);
-    crypto.getRandomValues(bytes);
-    setWebToken.value = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    setWebToken.value = generateWebToken();
     markDirty(setWebToken);
     refreshWebTokenWarning();
   });
@@ -595,7 +633,14 @@ export function initSettings(d: SettingsDeps) {
       }
       const written = await api.exportSettingsTo(chosen, exportTokenBox.checked);
       const withToken = exportTokenBox.checked ? t(" (erişim anahtarı dahil)") : "";
-      setBackupStatus(tt`Aktarıldı${withToken}: ${written}`, "ok");
+      // G3: yedeğe girmeyen hassas türü kullanıcıya söyle (proxy kimliği
+      // token bayrağından bağımsız ayıklanır; i18n-en'de karşılığı var).
+      setBackupStatus(
+        tt`Aktarıldı${withToken}: ${written}` +
+          " · " +
+          t("Proxy kimlik bilgileri yedeğe dahil edilmez."),
+        "ok",
+      );
       toast(t("Ayarlar dışa aktarıldı"), "success");
     } catch (err) {
       setBackupStatus(String(err), "warn");

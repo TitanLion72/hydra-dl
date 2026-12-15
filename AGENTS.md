@@ -90,8 +90,7 @@ security + i18n + birim testler + harness'lar tek komut); ağ/indirmeye dokunduy
 14. **Yerelleştirme tek kaynak**: yeni metin ya mevcut Türkçe metni kullanır ya
     `webapp/i18n-en.js`'e anahtar ekler; `audit-i18n` kapsamı zorlar. Varsayılan **Türkçe**,
     dil değişimi sayfa yenilemez (SSE kopmasın).
-15. **Güncelleme**: imza `pubkey` ile doğrulanmadan hiçbir ikili çalıştırılmaz; özel anahtar
-    repoya/CI'ya girmez; onaysız kurulum yok; kurulum öncesi kapanış indirmeleri `Queued`
+15. **Güncelleme**: imza `pubkey` ile doğrulanmadan hiçbir ikili çalıştırılmaz; özel anahtar repoya **asla** girmez — yalnız yerel şifreli kopya + CI `release` ortamı secret'ları (`TAURI_SIGNING_*`, bkz. `SECURITY.md` "Anahtar operasyonu"); onaysız kurulum yok; kurulum öncesi kapanış indirmeleri `Queued`
     bırakır (kullanıcının `Paused`'ına dokunmaz); başarısız kurulum `cancel_shutdown` ile
     kuyruğu geri açar.
 

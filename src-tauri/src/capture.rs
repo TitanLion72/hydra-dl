@@ -1,10 +1,10 @@
 //! Yakalama sunucusu: tarayici eklentisi icin `127.0.0.1:<port>`.
 //!
-//! Web arayuzuyle ayni API'yi paylasir; fark dinleme adresi, token
-//! zorunlulugu ve **ayar yazma yollarinin olmamasidir**
-//! (`web::capture_router`: token'siz loopback'te `PUT /settings` ve
-//! `POST /settings/import` yoktur, ayar degisikligi yalniz web
-//! sunucusundan yapilir).
+//! Eklentinin gerçekten kullandığı asgari yüzeyle çalışır
+//! (`web::capture_router`, G4): `GET /health`, `POST /probe`,
+//! `GET+POST /add`, `GET /settings`. Ayar yazma, indirme yönetimi,
+//! torrent/yt-dlp yolları ve webapp statikleri capture'da yoktur;
+//! tam API yalnız web sunucusundadır (`web::api_router`).
 
 use crate::manager::AppState;
 use crate::web;

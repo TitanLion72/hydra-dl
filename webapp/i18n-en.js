@@ -165,6 +165,15 @@ export const EN = {
   "Erişim token'ı (boş = token yok)": "Access token (empty = no token)",
   "Uyarı: Web arayüzü açık ve erişim token'ı boş — aynı ağdaki herkes indirmeleri yönetebilir. Token belirle.":
     "Warning: the web interface is on and the access token is empty — anyone on the same network can manage downloads. Set a token.",
+  "Erişim durumu": "Access status",
+  "LAN açık": "LAN on",
+  "LAN kapalı": "LAN off",
+  "token belirli": "token set",
+  "token yok": "no token",
+  "HTTPS açık": "HTTPS on",
+  "HTTPS kapalı (http)": "HTTPS off (http)",
+  "LAN ilk açılışında güvenli erişim token'ı üretildi — kopyalamak için alanı seçip kopyala. Bu token telefondan erişirken gerekir.":
+    "A secure access token was generated on first LAN enable — select the field and copy it. You'll need this token to access from your phone.",
   "HTTPS kullan (kendinden imzalı sertifika)": "Use HTTPS (self-signed certificate)",
   "Torrent motoru açık (magnet + .torrent)": "Torrent engine enabled (magnet + .torrent)",
   "Proxy (isteğe bağlı)": "Proxy (optional)",
@@ -345,6 +354,8 @@ export const EN = {
 
   // --- Yedekleme mesajları ------------------------------------------------
   "Aktarıldı%1: %2": "Exported%1: %2",
+  "Proxy kimlik bilgileri yedeğe dahil edilmez.":
+    "Proxy credentials are not included in the backup.",
   "(erişim anahtarı dahil)": " (including access token)",
   "%1 ayar güncellendi (%2)": "%1 settings updated (%2)",
   "Dosyadaki ayarlar zaten geçerliydi": "The file's settings were already active",

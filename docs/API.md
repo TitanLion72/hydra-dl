@@ -86,8 +86,13 @@ HLS'te özel durum: `url` bir `.m3u8` master playlist'i ve `format` mutlak `http
   gönderilir; medya indirmelerinde yt-dlp'ye `--add-header "Cookie: …"` + `--referer` gider.
 - Değer tarayıcı eklentisinden gelir (`cookies` izni). Alan yoksa indirme çerezsiz sürer.
 - **Güvenlik:** CR/LF/NUL içeren veya 8 KB'tan uzun değer reddedilir (başlık enjeksiyonu).
-  Çerez indirme süresince bellekte tutulur; kalıcı kayda yazılmaz ve `/downloads`
-  yanıtında **dönmez** (uygulama yeniden açılınca oturum çerezi kaybolur).
+  Çerez indirmenin **kalıcı kaydında** (`downloads.json`) saklanır — duraklatılan
+  ya da uygulama kapanıp açılan indirme aynı çerezle sürer — ama hiçbir API/olay
+  yanıtında **dönmez** (`/downloads`, SSE `/events`, `downloads:changed` temizlenmiş
+  klon kullanır). Kayıt silinince çerez de gider. **Bitiş temizliği:** indirme
+  `completed` ya da `cancelled` olunca çerez + ek başlıklar + indirmeye özel
+  `proxyUrl` kalıcı kayıttan da silinir (bu durumlar aynı kayıttan sürdürülemez);
+  `failed` kayıtta **korunur**, çünkü "devam ettir" aynı kaydı çerezle sürdürür.
 
 ### İndirme başına seçenekler
 
@@ -102,7 +107,7 @@ indirmeyi** etkiler, küresel ayarı değiştirmez.
 | `startPaused` | bool | `true` ise kayıt **duraklatılmış** başlar, kuyruğa girmez (varsayılan `false`). |
 | `notBefore` | metin | RFC 3339 zamanından önce indirme **başlamaz** (kayıt `Queued` kalır, zaman gelince kendiliğinden başlar). Bozuk biçim `400`. |
 | `headers` | nesne | Ek HTTP başlıkları (`{"User-Agent": "...", "X-Özel": "..."}`). CR/LF/NUL içeren ad/değer veya 8 KB'tan uzun değer `400`. GET sorgusuyla gönderilemez, yalnız POST gövdesi. |
-| `proxyUrl` | metin | Bu indirme için proxy (küresel `proxyUrl`'i ezer). Boş metin (`""`) = bu indirmede proxy yok. Şema `http/https/socks5/socks5h`; geçersizse `400`. P2P (torrent) trafiği etkilenmez. |
+| `proxyUrl` | metin | Bu indirme için proxy (küresel `proxyUrl`'i ezer). Boş metin (`""`) = bu indirmede proxy yok. Şema `http/https/socks5/socks5h`; geçersizse `400`. P2P (torrent) trafiği etkilenmez. Kalıcı kayda yazılır ama API yanıtında dönmez; bitiş temizliği çerezle aynıdır (bkz. üstte). |
 
 Örnek:
 
@@ -118,9 +123,12 @@ Kurallar:
 - Başlık önceliği: ayrı `cookie`/`referer` alanları, `headers` içindeki aynı adlı
   başlığı **ezer**. `Range`/`Host` gibi motor başlıkları `headers` ile ezilemez.
 - Başlıklar HTTP indirmesine, HLS/DASH segment isteklerine ve yt-dlp'ye
-  (`--add-header`) uygulanır. Uygulama yeniden açılınca duraklatılmış indirme
-  kaldığı yerden aynı başlıklarla sürer; ancak başlıklar `/downloads`
-  yanıtında **dönmez** (çerezle aynı kural — içinde sır olabilir).
+  (`--add-header`) uygulanır. Başlıklar da `proxyUrl` gibi indirmenin kalıcı
+  kaydında saklanır (uygulama yeniden açılınca duraklatılmış indirme aynı
+  başlıklarla sürer); ancak ikisi de `/downloads` yanıtında **dönmez**
+  (çerezle aynı kural — içinde sır olabilir). Bitiş temizliği üstteki çerez
+  kuralıyla aynıdır: `completed`/`cancelled` kayıtta silinir, `failed`
+  kayıtta resume için korunur.
 - `/downloads` yanıtında bu indirmeye özel değerler görünür: `speedLimitKbps`
   (`null` = küresel ayar) ve `notBefore` (`null` yoksa). `connections` alanı
   zaten vardır ve bu indirmede kullanılan bağlantı sayısını taşır.
@@ -254,7 +262,7 @@ bağlantısını izler. Hepsi başarısız olursa `400` ve "indirme sayfası gib
 |---|---|---|
 | GET | `/ytdlp` | `{available, path, version}` |
 | GET | `/ytdlp/latest` | Güncelleme kontrolü: `{current, latest, updateAvailable, error?}`. `latest` GitHub releases API'sinden (`tag_name`), 30 dk önbellekli. **Ağ hatası 200 + `error` alanıyla döner** — istemci "kontrol edilemedi" gösterir, istek başarısız sayılmaz. |
-| POST | `/ytdlp/install` | Resmi son sürümü indirir, `<app_data>/bin/yt-dlp.exe` altına kurar, `--version` ile doğrular. Yanıt `{ok, path}`; hata 502 `{ok:false,error}`. Yavaş olabilir (≈7 sn / 20 MB). Güncelleme de aynı yolu kullanır (üzerine yazar), sonrasında sürüm önbellekleri temizlenir. |
+| POST | `/ytdlp/install` | Resmi son sürümü indirir, **önce** yayıncının `SHA2-256SUMS` kaydıyla SHA-256 bütünlüğünü doğrular (uyumsuzsa kurulum reddedilir, kurulu sürüm aynen kalır), eski sürümü yedekleyip atomik taşır, `--version` ile doğrular (başarısızsa eski sürüm geri yüklenir). Kurulum yeri `<app_data>/bin/yt-dlp.exe`. Yanıt `{ok, path}`; hata 502 `{ok:false,error}`. Yavaş olabilir (≈7 sn / 20 MB). Güncelleme de aynı yolu kullanır, sonrasında sürüm önbellekleri temizlenir. |
 
 Masaüstü ayrıca `ytdlp:install` olayıyla ilerleme yayınlar:
 `{stage: "downloading"|"verifying"|"done"|"failed", downloaded, total, error?}`.
@@ -270,13 +278,17 @@ Masaüstü ayrıca `ytdlp:install` olayıyla ilerleme yayınlar:
 
 | Metot | Yol | Not |
 |---|---|---|
-| GET | `/settings/export` | `{format:"hydra-dl-settings", version:1, exportedAt, settings:{…}}`. **`webToken` varsayılan olarak yoktur** (dosya paylaşılabilir kalsın). `Content-Disposition: attachment` ile dosya olarak iner. |
+| GET | `/settings/export` | `{format:"hydra-dl-settings", version:1, exportedAt, settings:{…}}`. **`webToken` varsayılan olarak yoktur** (dosya paylaşılabilir kalsın) ve **`proxyUrl` kullanıcı bilgisi (`kullanici:parola@`) her durumda ayıklanır** — token bayrağı açıkken bile yedeğe yazılmaz. `Content-Disposition: attachment` ile dosya olarak iner. |
 | POST | `/settings/import` | Gövde aynı biçim. Yanıt `{settings, changed[], warnings[]}`; hata **400** ve ayarlar **değişmez** (doğrulama kaydetmeden önce). Gövde > 1 MB → 413. |
 
 Kurallar:
 
 - `includeToken=1` sorgu bayrağı **yalnız** açıkça istenirse erişim anahtarını dosyaya
   koyar. `token` adı **kimlik doğrulama** anahtarıdır; bayrakla karıştırılmaz.
+- Proxy kimlik bilgisi (`proxyUrl` içindeki `kullanici:parola@`) hiçbir dışa
+  aktarıma yazılmaz; geri yüklenen yedekte proxy yalnız `host:port` olarak
+  gelir, kimlik bilgisi yeniden girilmelidir. Yedeklemede kalan hassas alan
+  kişisel yol olan `downloadDir`'dır.
 - İçe aktarma **mevcut ayarların üzerine birleştirir**: dosyada olmayan alan mevcut
   değeri korur. Bu yüzden token'sız bir yedek geri yüklenince kullanıcının anahtarı
   **silinmez**. Token'ı sıfırlamak istiyorsan `"webToken": ""` gönder.

@@ -308,6 +308,7 @@
             <span class="track"></span>
             <span>Aynı ağdaki cihazlara aç</span>
           </label>
+          <p class="hint" id="web-status-summary">Erişim durumu: LAN kapalı · token yok · HTTPS kapalı (http)</p>
           <div class="grid-2">
             <label class="field">
               <span>Port</span>
@@ -328,6 +329,7 @@
               <button class="ghost mini" type="button" id="gen-token">Üret</button>
             </div>
           </label>
+          <p class="hint ok" id="web-token-generated" hidden>LAN ilk açılışında güvenli erişim token'ı üretildi — kopyalamak için alanı seçip kopyala. Bu token telefondan erişirken gerekir.</p>
           <p class="hint warn" id="web-token-warning" role="alert" hidden>Uyarı: Web arayüzü açık ve erişim token'ı boş — aynı ağdaki herkes indirmeleri yönetebilir. Token belirle.</p>
           <label class="switch">
             <input id="set-web-tls" type="checkbox" />

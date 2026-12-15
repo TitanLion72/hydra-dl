@@ -165,11 +165,68 @@ pub const SETTINGS_FORMAT: &str = "hydra-dl-settings";
 /// okunmaya devam eder (`apply_import` ileri sürümü reddeder, geriye uyumlu).
 pub const SETTINGS_EXPORT_VERSION: u32 = 1;
 
+/// Proxy adresinden kullanıcı bilgisini (`kullanici:parola@`) ayıklar.
+///
+/// `http://kullanici:parola@host:port` → `http://host:port`; şema/şemasız
+/// her iki biçimde de çalışır. Yalnız *yetki* bölümü (ilk `/`, `?` veya `#`
+/// öncesi) taranır; yoldaki `@` dokunulmaz. Ayırıcı son `@`'tır (RFC 3986).
+/// Güvenli taraf: kullanıcı bilgisinden sonra host kalmazsa (bozuk değer)
+/// boş metin döner — yarım kimlik bilgisi yedeğe hiç sızmaz.
+pub fn strip_proxy_userinfo(proxy_url: &str) -> String {
+    let url = proxy_url.trim();
+    if url.is_empty() {
+        return String::new();
+    }
+    let (prefix, rest) = match url.find("://") {
+        Some(idx) => (&url[..idx + 3], &url[idx + 3..]),
+        None => ("", url),
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let tail = &rest[authority_end..];
+    match authority.rfind('@') {
+        Some(at) => {
+            let host = &authority[at + 1..];
+            if host.is_empty() {
+                String::new()
+            } else {
+                format!("{prefix}{host}{tail}")
+            }
+        }
+        None => url.to_string(),
+    }
+}
+
+/// Güvenli web tokenı üretir (UUIDv4, 32 hex karakter).
+///
+/// Faz C3/G5 kurtarma notu: bu yardımcılar C3 diliminde eklendi; aynı
+/// dosyaya paralel C1 çalışması sırasında kaybolmuştu, burada yeniden
+/// kuruldu (web.rs `put_settings` çağırıyor).
+pub fn generate_web_token() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// Web sunucusu ilk kez açıldığında boş token yerine güvenli anahtar üretir.
+///
+/// Kural (saf): yalnız `previous.web_enabled == false` ve
+/// `next.web_enabled == true` geçişinde ve `next.web_token` fiilen boşsa
+/// üretir. Sunucu zaten açıkken boş bırakılmış token'a tekrar dokunulmaz
+/// (koşullu uyarı kalır); mevcut token hiçbir durumda ezilmez.
+pub fn ensure_web_token_on_enable(previous: &Settings, next: &mut Settings) {
+    if !previous.web_enabled && next.web_enabled && next.web_token.trim().is_empty() {
+        next.web_token = generate_web_token();
+    }
+}
+
 /// Ayarları dışa aktarma paketine çevirir.
 ///
 /// **`webToken` varsayılan olarak dışa aktarılmaz:** dosya paylaşıldığında
 /// erişim anahtarı sızmasın. `include_token` yalnız kullanıcı açıkça isterse
 /// `true` olur.
+///
+/// **Proxy kimlik bilgisi her durumda ayıklanır** (Faz C1/G3): `proxyUrl`
+/// içindeki `kullanici:parola@` kısmı token bayrağından bağımsız silinir;
+/// yedeği geri yükleyince proxy kimlik bilgisi yeniden girilmelidir.
 ///
 /// `download_dir` kişisel bir yol içerir; bu bilinçli olarak **dahil edilir**
 /// (kendi yedeğini geri yüklemek için gerekli). Paylaşacak kullanıcı uyarılır.
@@ -183,6 +240,11 @@ pub fn export_payload(
         if !include_token {
             object.remove("webToken");
         }
+        // G3: proxy kimliği (kullanıcı:parola) hiçbir yedeğe yazılmaz.
+        object.insert(
+            "proxyUrl".into(),
+            serde_json::Value::String(strip_proxy_userinfo(&settings.proxy_url)),
+        );
     }
     serde_json::json!({
         "format": SETTINGS_FORMAT,
@@ -547,6 +609,10 @@ impl Store {
                 item.status = Status::Queued;
                 item.speed_bps = 0;
             }
+            // Faz C1/G2: eski kayıtlarda bitmiş (Completed/Cancelled) kayda
+            // kalmış sırları açılışta temizle; Failed/aktif kayıt korunur
+            // (Failed→resume aynı çerezi ister).
+            item.clear_secrets_when_finished();
         }
 
         let store = Self {
@@ -582,10 +648,19 @@ impl Store {
 
     /// Bu anın JSON anlığını üretir (yalnız bellek işi; dosya işi yok).
     fn snapshot_json(&self) -> std::io::Result<String> {
+        // Faz C1/G2 disk sınırı: bitmiş kayıtlarda (Completed/Cancelled)
+        // sırlar diske yazılmaz. Temizlik yalnız bu serileştirme klonunda
+        // yapılır; bellek kayıtları (Failed→resume çerezi) korunur. Böylece
+        // hangi motor bitirmiş olursa olsun (manager/http/hls/torrent/ytdlp)
+        // tamamlanmış kaydın çerezi `downloads.json`'a kalıcı yazılmaz.
+        let mut items = self.items.clone();
+        for item in &mut items {
+            item.clear_secrets_when_finished();
+        }
         let payload = Persisted {
             version: STATE_VERSION,
             settings: self.settings.clone(),
-            items: self.items.clone(),
+            items,
         };
         serde_json::to_string_pretty(&payload)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
@@ -1204,6 +1279,163 @@ mod tests {
         assert_eq!(exported["maxConcurrent"], 5);
         assert_eq!(exported["webPort"], 6799);
         assert_eq!(exported["proxyUrl"], "socks5://127.0.0.1:1080");
+    }
+
+    /// Faz C1/G3: proxy kullanıcı bilgisi ayıklama tablosu —
+    /// şemalı/şemasız, kimlikli/kimliksiz, IPv6, yolda `@`, bozuk değer.
+    #[test]
+    fn proxy_kullanici_bilgisi_ayiklanir() {
+        let cases: &[(&str, &str)] = &[
+            ("http://kullanici:parola@host:8080", "http://host:8080"),
+            (
+                "https://kullanici@proxy.local:3128",
+                "https://proxy.local:3128",
+            ),
+            ("socks5://u:p@127.0.0.1:1080", "socks5://127.0.0.1:1080"),
+            ("socks5h://u:p@host", "socks5h://host"),
+            // Kimliksiz değer aynen kalır.
+            ("http://host:8080", "http://host:8080"),
+            ("socks5://127.0.0.1:1080", "socks5://127.0.0.1:1080"),
+            ("", ""),
+            ("   ", ""),
+            // Şemasız biçim de ayıklanır; kimliksizse dokunulmaz.
+            ("kullanici:parola@host:8080", "host:8080"),
+            ("host:8080", "host:8080"),
+            // IPv6 host + son `@` ayırıcı (çoklu @).
+            ("http://u:p@[::1]:8080", "http://[::1]:8080"),
+            ("http://a@b@host:80", "http://host:80"),
+            // Yoldaki `@` kullanıcı bilgisi değildir; yetki temizse aynen.
+            ("http://host/yol@kacis", "http://host/yol@kacis"),
+            // Bozuk: kimlikten sonra host yok → güvenli taraf boş.
+            ("http://kullanici:parola@", ""),
+            ("http://@", ""),
+            ("kullanici:parola@", ""),
+        ];
+        for (girdi, beklenen) in cases {
+            assert_eq!(&strip_proxy_userinfo(girdi), beklenen, "girdi: {girdi}");
+        }
+    }
+
+    /// G5: ilk açılışta boş token güvenli anahtarla dolar; başka hiçbir
+    /// geçişte token'a dokunulmaz (C3 kurtarma testleri).
+    #[test]
+    fn ilk_acilista_bos_tokena_guvenli_anahtar_uretilir() {
+        let previous = Settings::default();
+        let mut next = Settings {
+            web_enabled: true,
+            ..Default::default()
+        };
+        ensure_web_token_on_enable(&previous, &mut next);
+        assert_eq!(next.web_token.len(), 32);
+        assert!(next.web_token.chars().all(|c| c.is_ascii_alphanumeric()));
+        assert_ne!(next.web_token, generate_web_token(), "benzersiz uretilmeli");
+    }
+
+    #[test]
+    fn acikken_bos_birakilan_tokena_tekrar_uretilmez_ve_mevcut_ezilmez() {
+        // Zaten açıkken boş bırakılmış (kullanıcı sürümünde uyarı görünür):
+        let previous = Settings {
+            web_enabled: true,
+            ..Default::default()
+        };
+        let mut next = previous.clone();
+        ensure_web_token_on_enable(&previous, &mut next);
+        assert!(next.web_token.is_empty(), "acikken bos tokena dokunulmaz");
+        // Mevcut token ilk açılışta bile ezilmez:
+        let previous2 = Settings::default();
+        let mut next2 = Settings {
+            web_enabled: true,
+            web_token: "benim-anahtarim".into(),
+            ..Default::default()
+        };
+        ensure_web_token_on_enable(&previous2, &mut next2);
+        assert_eq!(next2.web_token, "benim-anahtarim");
+        // Kapalıyken üretim yok:
+        let mut next3 = Settings::default();
+        ensure_web_token_on_enable(&Settings::default(), &mut next3);
+        assert!(next3.web_token.is_empty());
+    }
+
+    /// G3: yedek dosyasında proxy kimlik bilgisi geçmez (token bayrağı
+    /// açıkken bile); host:port korunur, token kuralı değişmez.
+    #[test]
+    fn disa_aktarma_proxy_kimligini_icermez() {
+        let mut settings = custom_settings();
+        settings.proxy_url = "http://kullanici:gizliparola@proxy.local:8080".into();
+        for include_token in [false, true] {
+            let payload = export_payload(&settings, include_token, "x");
+            let text = payload.to_string();
+            assert!(!text.contains("gizliparola"), "parola sizdi: {text}");
+            assert!(!text.contains("kullanici:"), "kullanici sizdi: {text}");
+            assert_eq!(
+                payload["settings"]["proxyUrl"], "http://proxy.local:8080",
+                "host korunmali (include_token={include_token})"
+            );
+        }
+        assert_eq!(
+            export_payload(&settings, true, "x")["settings"]["webToken"],
+            "gizli123",
+            "token bayragi acikken token kuralı korunur"
+        );
+    }
+
+    /// Faz C1/G2: disk sınırı — Completed/Cancelled kayıtların sırları
+    /// `downloads.json`'a yazılmaz ve yeniden yüklemede de yoktur; Failed
+    /// (resume çerezi ister) ve Paused kayıtlar diskte aynen korunur.
+    #[test]
+    fn bitmis_kayitta_sirlar_diske_yazilmaz_failed_korunur() {
+        fn sirli(id: &str, status: Status) -> Download {
+            let mut d = sample(id);
+            d.status = status;
+            d.cookie = Some("oturum=cok-gizli".into());
+            d.extra_headers = Some(std::collections::BTreeMap::from([(
+                "X-Gizli".to_string(),
+                "baslik-gizli".to_string(),
+            )]));
+            d.proxy_url = Some("http://proxy-gizli:8080".into());
+            d
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path());
+        store.items = vec![
+            sirli("done", Status::Completed),
+            sirli("iptal", Status::Cancelled),
+            sirli("hata", Status::Failed),
+            sirli("duraklatildi", Status::Paused),
+        ];
+        store.save_sync().unwrap();
+
+        let disk = std::fs::read_to_string(dir.path().join("downloads.json")).unwrap();
+        // Diskte çerez yalnız Failed + Paused kayıtta geçer (2 kayıt);
+        // Completed/Cancelled'da yazılmaz.
+        assert_eq!(
+            disk.matches("oturum=cok-gizli").count(),
+            2,
+            "yalniz Failed/Paused cerezi diskte kalmali: {disk}"
+        );
+        assert_eq!(disk.matches("proxy-gizli").count(), 2, "{disk}");
+
+        let reloaded = Store::load(dir.path());
+        let by_id = |id: &str| reloaded.items.iter().find(|d| d.id == id).unwrap();
+        assert!(
+            by_id("done").cookie.is_none(),
+            "Completed cerezi temizlenmeli"
+        );
+        assert!(by_id("done").extra_headers.is_none() && by_id("done").proxy_url.is_none());
+        assert!(
+            by_id("iptal").cookie.is_none(),
+            "Cancelled cerezi temizlenmeli"
+        );
+        assert_eq!(
+            by_id("hata").cookie.as_deref(),
+            Some("oturum=cok-gizli"),
+            "Failed resume icin cerezi korur"
+        );
+        assert_eq!(
+            by_id("duraklatildi").cookie.as_deref(),
+            Some("oturum=cok-gizli"),
+            "Paused devam icin cerezi korur"
+        );
     }
 
     #[test]

@@ -499,6 +499,10 @@ async fn put_settings(
     Json(settings): Json<Settings>,
 ) -> Response {
     let previous = state.settings();
+    // G5: web sunucusu bu kayıtta ilk kez açılıyor ve token boşsa güvenli
+    // anahtar üretilir (yalnız kapalı→açık geçişi; bkz. store).
+    let mut settings = settings;
+    crate::store::ensure_web_token_on_enable(&previous, &mut settings);
     match manager::save_settings(&state, settings) {
         Ok(saved) => {
             // Kayıt senkron doğrulandı (Faz A7); sunucu yeniden başlatma
@@ -920,28 +924,40 @@ async fn static_file(State(state): State<Arc<AppState>>, Path(path): Path<String
 // ---------------------------------------------------------------------------
 
 pub fn api_router(state: Arc<AppState>) -> Router {
-    build_router(state, false)
+    build_router(state)
 }
 
-/// Yakalama sunucusu (token'sız, `127.0.0.1`) için kısıtlı yönlendirici.
+/// Yakalama sunucusu (token'sız, `127.0.0.1`) için **dar** yönlendirici (G4).
 ///
-/// Tam API ile farkı: **ayar yazma yolları yoktur** — `PUT /settings` ve
-/// `POST /settings/import` kaydedilmez, bu yüzden yakalama üzerinden ayar
-/// yazmaya çalışan istek 405 alır. Eklentinin gerçekten kullandığı yollar
-/// (`/health`, `/probe`, `/add`, `/downloads...`, `/torrent/files`,
-/// `GET /settings`) aynen kalır. Ayar değiştirme yalnız web sunucusundan
-/// (token korumalı) yapılabilir.
+/// Envanter (eklenti kodu, `extension/shared.js` tek `hydraFetch` kapısı):
+/// - `GET /health` — `shared.js:165` (`hydraHealth`), çağıranlar
+///   `background.js:176`, `options.js:54`.
+/// - `POST /probe` — `shared.js:173` (`hydraProbe`), çağıranlar
+///   `background.js:186`, `panel.js:555`.
+/// - `POST /add` + eski `GET /add` — `shared.js:209` ve `shared.js:228`
+///   (`hydraAdd`/`hydraAddLegacy`), çağıranlar `background.js:76,196`,
+///   `panel.js:625`.
+/// - `GET /settings` — `shared.js:232` (`hydraSettings`), çağıran
+///   `panel.js:507` (paneldeki indirilecek klasör satırı).
+///
+/// Bu dört yol **dışındaki her şey** capture'da yoktur: indirme yönetimi
+/// (pause/resume/cancel/sil, liste, SSE), ayar yazma/dışa-içe aktarma,
+/// torrent yolları, bildirim/yt-dlp yolları ve webapp statikleri.
+/// Eklenti bunlardan hiçbirine çağrı yapmaz (extension genelinde
+/// `hydraFetch` dışından doğrudan `fetch(` yoktur). Tam yüzey yalnız
+/// `api_router`da (web sunucusu) kalır; capture'da olmayan yola istek
+/// 404/405 alır.
 pub fn capture_router(state: Arc<AppState>) -> Router {
-    build_router(state, true)
+    Router::new()
+        .route("/health", get(health))
+        .route("/probe", post(probe))
+        .route("/add", get(add_get).post(add))
+        .route("/settings", get(get_settings))
+        .with_state(state)
 }
 
-fn build_router(state: Arc<AppState>, capture: bool) -> Router {
-    let settings_route = if capture {
-        get(get_settings)
-    } else {
-        get(get_settings).put(put_settings)
-    };
-    let mut router = Router::new()
+fn build_router(state: Arc<AppState>) -> Router {
+    Router::new()
         .route("/", get(index))
         .route("/health", get(health))
         .route("/downloads", get(list_downloads))
@@ -952,8 +968,9 @@ fn build_router(state: Arc<AppState>, capture: bool) -> Router {
         .route("/downloads/{id}/resume", post(resume))
         .route("/downloads/{id}/cancel", post(cancel))
         .route("/downloads/{id}", delete(remove))
-        .route("/settings", settings_route)
+        .route("/settings", get(get_settings).put(put_settings))
         .route("/settings/export", get(export_settings))
+        .route("/settings/import", post(import_settings))
         .route("/torrents", post(add_torrent).get(list_torrents))
         .route("/torrent/files", post(torrent_files))
         .route("/torrent/upload", post(torrent_upload))
@@ -962,11 +979,8 @@ fn build_router(state: Arc<AppState>, capture: bool) -> Router {
         .route("/ytdlp/latest", get(ytdlp_latest))
         .route("/ytdlp/install", post(install_ytdlp))
         .route("/assets/{*path}", get(static_file))
-        .route("/{*path}", get(static_file));
-    if !capture {
-        router = router.route("/settings/import", post(import_settings));
-    }
-    router.with_state(state)
+        .route("/{*path}", get(static_file))
+        .with_state(state)
 }
 // ---------------------------------------------------------------------------
 // Sunucu yasam dongusu
@@ -1970,9 +1984,9 @@ mod tests {
     /// Güvenlik (H3): yakalama sunucusu token'sız çalışır; ayar **yazamamalı**.
     /// `AppState` birim testte kurulamadığı için (Tauri `AppHandle` ister)
     /// rota envanteri kaynak üzerinden denetlenir: capture tam yönlendiriciyi
-    /// kullanmaz, `PUT /settings` ve `POST /settings/import` yalnız
-    /// `!capture` dalında kayıtlıdır. Kayıtlı olmayan yola istek axum'da
-    /// 405 döner. Web sunucusu tam yönlendiriciyi kullanmaya devam eder.
+    /// kullanmaz; `capture_router` gövdesi yalnız eklentinin kullandığı
+    /// dört yolu sunar (G4). Kayıtlı olmayan yola istek axum'da 404/405
+    /// alır. Web sunucusu tam yönlendiriciyi kullanmaya devam eder.
     #[test]
     fn yakalama_yonlendiricisi_ayar_yazma_yollarini_icermez() {
         let capture_src = include_str!("capture.rs");
@@ -1981,7 +1995,7 @@ mod tests {
             "capture.rs kisitli yakalama yonlendiricisini kullanmali"
         );
         assert!(
-            !capture_src.contains("web::api_router"),
+            !capture_src.contains("web::api_router("),
             "capture tam API yonlendiricisini kullanmamali"
         );
 
@@ -1991,26 +2005,91 @@ mod tests {
             "web.rs capture_router sunmali"
         );
         assert!(
-            src.contains("build_router(state, true)"),
-            "capture_router kisitli (capture=true) kurulumu cagirmali"
-        );
-        assert!(
-            src.contains("build_router(state, false)"),
+            src.contains("pub fn api_router"),
             "api_router tam kurulumu korumali (web sunucusu ayar yazabilmeli)"
         );
-        // PUT yalniz tam yonlendirici dalinda; yakalama dalinda yalniz GET.
+        // İğne parçalı yazılır: testin kendi metni de dosyada geçtiği için
+        // düz metin araması kendini yakalar.
+        let eski_cagri = concat!("build_router(state, ", "true)");
+        assert!(
+            !src.contains(eski_cagri),
+            "capture tam kurulumu kullanmamali (G4 dar yonetici)"
+        );
+        // PUT yalniz tam yonlendiricide; capture'da yalniz GET /settings.
         assert!(
             src.contains("get(get_settings).put(put_settings)"),
             "PUT /settings tam yonlendiricide kalmali"
         );
         assert!(
-            src.contains("if !capture {"),
-            "ayar yazma yollari capture disinda kosullanmali"
-        );
-        assert!(
             src.contains(".route(\"/settings/import\", post(import_settings))"),
             "POST /settings/import tam yonlendiricide kalmali"
         );
+    }
+
+    /// G4: capture köprüsü eklentinin gerçek kullanımına daraltıldı.
+    ///
+    /// Eklenti envanteri (`extension/shared.js`): `GET /health`,
+    /// `POST /probe`, `POST /add` (+ eski `GET /add`), `GET /settings`.
+    /// Aşağıdaki yolların hiçbiri eklenti kodunda çağrılmaz; capture
+    /// gövdesinde yer almamalı, tam yönlendiricide ise aynen kalmalıdır.
+    #[test]
+    fn yakalama_yonlendiricisi_eklenti_disi_yollari_icermez() {
+        let src = include_str!("web.rs");
+        let start = src
+            .find("pub fn capture_router")
+            .expect("capture_router bulunmali");
+        let end = src[start..]
+            .find("\nfn build_router")
+            .map(|i| start + i)
+            .expect("capture_router govdesi build_router oncesinde bitmeli");
+        let capture_body = &src[start..end];
+
+        // Izinli dort yol capture'da olmali.
+        for allowed in [
+            ".route(\"/health\", get(health))",
+            ".route(\"/probe\", post(probe))",
+            ".route(\"/add\", get(add_get).post(add))",
+            ".route(\"/settings\", get(get_settings))",
+        ] {
+            assert!(
+                capture_body.contains(allowed),
+                "capture izinli yolu icermeli: {allowed}"
+            );
+        }
+
+        // Eklentinin kullanmadigi her yol capture govdesinde yasak;
+        // ayni yol tam yonlendiricide (dosyanin geri kalaninda) olmali.
+        for forbidden in [
+            ".route(\"/\", get(index))",
+            ".route(\"/downloads\", get(list_downloads))",
+            ".route(\"/events\", get(events))",
+            "probe_get",
+            ".route(\"/downloads/{id}/pause\", post(pause))",
+            ".route(\"/downloads/{id}/resume\", post(resume))",
+            ".route(\"/downloads/{id}/cancel\", post(cancel))",
+            ".route(\"/downloads/{id}\", delete(remove))",
+            "put_settings",
+            ".route(\"/settings/export\", get(export_settings))",
+            "import_settings",
+            ".route(\"/torrents\"",
+            ".route(\"/torrent/files\", post(torrent_files))",
+            ".route(\"/torrent/upload\", post(torrent_upload))",
+            ".route(\"/notify/test\", post(notify_test))",
+            ".route(\"/ytdlp\", get(ytdlp_status))",
+            ".route(\"/ytdlp/latest\", get(ytdlp_latest))",
+            ".route(\"/ytdlp/install\", post(install_ytdlp))",
+            ".route(\"/assets/{*path}\", get(static_file))",
+            ".route(\"/{*path}\", get(static_file))",
+        ] {
+            assert!(
+                !capture_body.contains(forbidden),
+                "capture kullanilmayan yolu icermemeli: {forbidden}"
+            );
+            assert!(
+                src.contains(forbidden),
+                "yol tam yonlendiricide kalmali: {forbidden}"
+            );
+        }
     }
 
     #[test]

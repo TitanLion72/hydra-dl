@@ -97,8 +97,8 @@ Otomatik güncelleme, makinede **kod çalıştıran** bir kanal açar; kurallar 
 |---|---|
 | **İmza önce** | Hiçbir ikili, `plugins.updater.pubkey` ile imzası doğrulanmadan çalıştırılmaz. Doğrulama `tauri-plugin-updater` içindedir; biz yalnız doğrulama sonrası kurulumu tetikleriz. |
 | **Kullanıcı onayı** | Onaysız indirme/kurulum yok. Şerit çıkar, kullanıcı "Güncelle" demeden hiçbir şey olmaz. |
-| **Özel anahtar repoda değil** | `%USERPROFILE%\.tauri\hydra-dl-updater.key`, parola korumalı. Repoya, CI'ya, `%TEMP%`'e girmez; yalnız build sırasında `TAURI_SIGNING_PRIVATE_KEY` (içerik) + `..._PASSWORD` olarak okunur. |
-| **Yedek zorunlu** | Anahtar kaybolursa eski istemciler yeni imzayı doğrulayamaz; o sürüm elle dağıtılır ve zincir kopar. |
+| **Özel anahtar repoda değil** | Anahtar dosyası repoya girmez. İki kontrollü kopya vardır (ayrıntı: **Anahtar operasyonu** aşağıda): yerelde `%USERPROFILE%\.tauri\hydra-dl-updater.key` (parola korumalı) ve GitHub'ın `release` **environment** secret'ı. İmzalama CI'da `release.yml` ile yapılır; imza anahtarı yalnız o ortama bağlı job'da okunur, başka workflow'a (PR CI vb.) açık değildir. |
+| **Yedek zorunlu** | Anahtarın şifreli çevrimdışı yedeği şarttır (aşağıdaki operasyon). Anahtar kaybolursa eski istemciler yeni imzayı doğrulayamaz; o sürüm elle dağıtılır ve zincir kopar — kurtarma adımları aşağıda. |
 | **Sürümler sabit** | `tauri-plugin-updater` tam sürümle çakılır (`"2"` gibi gevşek aralık yok); `cargo audit` kapsamındadır. |
 | **Endpoint HTTPS** | `github.com` releases; manifest (`latest.json`) imza taşır. |
 
@@ -106,6 +106,39 @@ Otomatik güncelleme, makinede **kod çalıştıran** bir kanal açar; kurallar 
 görür, kimse indirmez) ya da düzeltilmiş sürümü **daha yüksek** numarayla yayınla —
 updater yalnız yukarı gider. Kullanıcı tarafında ayarlar `downloads.json`'da olduğu için
 önceki NSIS elle kurulabilir.
+
+## Anahtar operasyonu (güncelleme imza anahtarı)
+
+Özel anahtar **repoya ve `.env`'e girmez**; yaşadığı iki kontrollü yer vardır:
+
+| Kopya | Yer | Kural |
+|---|---|---|
+| Yerel (yedek akışı) | `%USERPROFILE%\.tauri\hydra-dl-updater.key` (+ `.pub`), parola korumalı | `node tools/release.mjs <sürüm>` yerel akışı bu dosyayı okur. Şifreli çevrimdışı yedek (parola yöneticisi / şifreli disk) zorunlu; yedeğin kendisi ayrıca belgelenir, anahtar değeri bu repoya yazılmaz. |
+| CI (yayın akışı) | GitHub **environment secret**'ları, yalnız `release` ortamı: `TAURI_SIGNING_PRIVATE_KEY` (anahtar dosyasının içeriği), `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `TAURI_SIGNING_PUBLIC_KEY` (`.pub` içeriği; public, risksiz) | `release.yml` zincirine `environment: release` ile bağlıdır: imzalama adımı yalnız bu ortamda çalışır. Ortamın koruma kuralları (gerekli onaycılar, izinli dallar) repo ayarlarından yönetilir — workflow dosyası ortamı **bağlar**, kurallarını tanımlamaz. PR/CI workflow'ları bu secret'lara erişemez. Ortam yoksa job başlamaz (secret'lar sessizce boş akmaz). |
+
+**Kurtarma / rotasyon (anahtar kaybolursa veya sızma şüphesi varsa):**
+
+1. Yeni anahtar üret (yerelde): `npm.cmd run tauri signer generate`.
+2. Ortam secret'larını güncelle: `release` environment'ındaki üç
+   `TAURI_SIGNING_*` değerini yeni anahtarın içeriği/parolası/`.pub`'i ile değiştir.
+3. Yeni **public** anahtarı yayın zincirine işle: `plugins.updater.pubkey`
+   (`src-tauri/tauri.conf.json`) yeni `.pub` değeriyle güncellenir —
+   `release.mjs` derleme sırasında bunu yazar/onaylar; değerin kaynağı
+   ortamdaki `TAURI_SIGNING_PUBLIC_KEY`'dir. Eski pubkey değeri repoda
+   tarih olarak kalır, yeni değerle karıştırma.
+4. Yeni anahtarla **daha yüksek sürümü** yayınla (updater yalnız yukarı
+   gider). Eski anahtarla imzalanmış sürümler eski istemcilerde
+   doğrulanmaya devam eder; yeni sürümden itibaren zincir yeni anahtara geçer.
+5. Eski anahtarı her iki kopyadan da geri alınamaz biçimde sil; şifreli
+   çevrimdışı yedeği de yenisiyle değiştir. Sızma şüphesinde eskiyle
+   imzalanmış **yayınlanmamış** artefaktları geçersiz say.
+6. Bu bölümü ve `AGENTS.md`'deki güncelleme değişmezini güncel tut
+   (anahtarın *nerede* yaşadığı bu belgede; değeri asla).
+
+**Not:** `AGENTS.md` değişmezi 15 hâlâ "özel anahtar CI'ya girmez"
+diyor; gerçek durum yukarıdaki tablodur (yalnız `release` ortamı).
+Belge-kod uyumu için o satırın da bu bölüme hizalanması gerekir
+(bu turda kapsam dışı).
 
 ## Kod imzalama (opsiyonel, sertifika gerekir)
 
@@ -162,6 +195,9 @@ Düzeltilenler (artık burada değil): `rust/command-line-injection` (`yt-dlp`'y
   unpacked eklenti kimliği kurulum yolundan türediği için makineden makineye değişir,
   Firefox `moz-extension://` kökeni de kurulum/profil başına üretilir. Bu yüzden Origin
   kontrolü eklenti şemasını (`chrome-extension://` vb.) kimlik ayırt etmeden kabul eder.
-  Risk azaltımı: yakalama sunucusu yalnız loopback'te dinler ve ayar yazma yollarını
-  içermez (`capture_router`).
+  Risk azaltımı: yakalama sunucusu yalnız loopback'te dinler ve eklentinin
+  gerçekten kullandığı dört yol dışında hiçbirini sunmaz (`capture_router`:
+  `GET /health`, `POST /probe`, `GET+POST /add`, `GET /settings` — G4
+  envanteri `extension/shared.js` üzerinden; indirme yönetimi, ayar yazma,
+  torrent/yt-dlp ve statik yollar yalnız token korumalı web sunucusunda).
 - Torrent motoru DHT'ye katılır (P2P doğası gereği). Kullanıcı ayarlardan kapatabilir.

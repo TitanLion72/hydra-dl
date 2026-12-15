@@ -293,11 +293,32 @@ impl Download {
     ///
     /// Disk kaydı (`store.save()`) bu klonu **kullanmaz** — orijinal kayıt
     /// kalıcıdır; temizlik yalnız çıkış noktalarında (klon üzerinde) yapılır.
+    /// Sır taşıyabilecek üç alanı (çerez, ek başlıklar, indirmeye özel
+    /// proxy) temizler. API klonu ve bitiş temizliği bunu paylaşır.
+    pub fn clear_secrets(&mut self) {
+        self.cookie = None;
+        self.extra_headers = None;
+        self.proxy_url = None;
+    }
+
+    /// Bitişte sır temizliği (Faz C1/G2): yalnız `Completed` ve `Cancelled`
+    /// kayıtta köşeler (`cookie`/`extra_headers`/`proxy_url`) silinir.
+    ///
+    /// Gerekçe: `Failed` kaydı aynı kayıt üzerinden **resume** edilir —
+    /// çerez/başlık/proxy silinirse retry girişsiz kalır, bu yüzden `Failed`
+    /// korunur. `Completed` (resume reddedilir: "zaten tamamlanmış") ve
+    /// `Cancelled` (resume "atla" sayılır, parçalar silinmiş) aynı kayıttan
+    /// asla sürdürülmez; sırların diskte kalması yalnız sızıntı riski.
+    /// `Queued`/`Paused`/`Downloading` de korunur (devam aynı çerezi ister).
+    pub fn clear_secrets_when_finished(&mut self) {
+        if matches!(self.status, Status::Completed | Status::Cancelled) {
+            self.clear_secrets();
+        }
+    }
+
     pub fn sanitized_for_api(&self) -> Download {
         let mut clone = self.clone();
-        clone.cookie = None;
-        clone.extra_headers = None;
-        clone.proxy_url = None;
+        clone.clear_secrets();
         clone
     }
 }
@@ -745,6 +766,50 @@ mod tests {
         assert_eq!(yuklenen.not_before, None);
         assert_eq!(yuklenen.extra_headers, None);
         assert_eq!(yuklenen.proxy_url, None);
+    }
+
+    /// Faz C1/G2 bitiş temizliği kararı: sırlar yalnız `Completed` ve
+    /// `Cancelled` kayıtta silinir; `Failed` (resume aynı kaydı sürdürür)
+    /// ve çalışan/duraklatılmış kayıtta korunur.
+    #[test]
+    fn bitiste_sir_temizligi_yalniz_tamamlanan_ve_iptalde() {
+        fn sirli(status: Status) -> Download {
+            let mut d = ornek_indirme(Some("oturum=gizli".into()));
+            d.status = status;
+            d.extra_headers = Some(BTreeMap::from([("X-Gizli".into(), "deger".into())]));
+            d.proxy_url = Some("http://127.0.0.1:8080".into());
+            d
+        }
+        for status in [Status::Completed, Status::Cancelled] {
+            let mut d = sirli(status);
+            d.clear_secrets_when_finished();
+            assert!(
+                d.cookie.is_none() && d.extra_headers.is_none() && d.proxy_url.is_none(),
+                "{status:?} kayitta sir kalmali degil"
+            );
+        }
+        for status in [
+            Status::Failed,
+            Status::Paused,
+            Status::Queued,
+            Status::Downloading,
+        ] {
+            let mut d = sirli(status);
+            d.clear_secrets_when_finished();
+            assert_eq!(d.cookie.as_deref(), Some("oturum=gizli"), "{status:?}");
+            assert!(
+                d.extra_headers.is_some() && d.proxy_url.is_some(),
+                "{status:?}"
+            );
+        }
+        // Temizlik disk serileştirmesine de yansır: biten kayıtta değerler yok.
+        let mut done = sirli(Status::Completed);
+        done.clear_secrets_when_finished();
+        let disk = serde_json::to_string(&done).unwrap();
+        assert!(
+            !disk.contains("gizli") && !disk.contains("127.0.0.1:8080"),
+            "{disk}"
+        );
     }
 
     #[test]

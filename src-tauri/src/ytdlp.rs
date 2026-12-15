@@ -267,6 +267,212 @@ pub fn install_target(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(data.join("bin").join(binary_names()[0]))
 }
 
+// ---------------------------------------------------------------------------
+// Yayıncı bütünlüğü (Faz C1/G6): resmi yt-dlp release'leri `SHA2-256SUMS`
+// yayınlar (2026.12.12 sürümünde doğrulandı: her varlığın sha256 digest'i
+// GitHub API yanıtında da var). İndirilen ikili, hedefe **taşınmadan önce**
+// bu dosyadaki değerle karşılaştırılır; uyumsuzluk kurulumu reddeder ve
+// eski sürüm aynen korunur.
+//
+// SHA-256 burada saf Rust ile uygulanır: `Cargo.toml`'da doğrudan `sha2`
+// bağımlılığı yoktur (yalnız geçişli var) ve yeni bağımlılık eklenmez.
+// ---------------------------------------------------------------------------
+
+/// Sürümü sabitlenmiş indirme adresleri: ikili ve checksum aynı etiketten
+/// gelir (yarış koşulu yok). Etiket yoksa `latest/download` desenine düşer;
+/// uyumsuzluk yine reddedilir (fail-closed).
+pub fn release_asset_urls(tag: Option<&str>) -> (String, String) {
+    const BASE: &str = "https://github.com/yt-dlp/yt-dlp/releases";
+    match tag.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(tag) => (
+            format!("{BASE}/download/{tag}/yt-dlp.exe"),
+            format!("{BASE}/download/{tag}/SHA2-256SUMS"),
+        ),
+        None => (
+            YTDLP_DOWNLOAD_URL.to_string(),
+            format!("{BASE}/latest/download/SHA2-256SUMS"),
+        ),
+    }
+}
+
+/// `SHA2-256SUMS` metninden dosya adına ait beklenen SHA-256'yı okur (saf).
+/// Biçim: `<64 hex>  <ad>` (ikili işaretli satırda ad `*` ile başlar).
+pub fn parse_sha256_sums(sums: &str, filename: &str) -> Option<String> {
+    for line in sums.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(hex) = parts.next() else { continue };
+        if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let Some(name) = parts.next() else { continue };
+        let name = name.trim_start_matches('*');
+        let base = name.rsplit('/').next().unwrap_or(name);
+        if base == filename {
+            return Some(hex.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// Gerçek özet beklenenle eşleşiyor mu? (saf; büyük/küçük harf duyarsız,
+/// ikisi de 64 hex karakter değilse eşleşme sayılmaz.)
+pub fn checksum_matches(actual_hex: &str, expected_hex: &str) -> bool {
+    let (a, e) = (actual_hex.trim(), expected_hex.trim());
+    a.len() == 64 && e.len() == 64 && a.eq_ignore_ascii_case(e)
+}
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/// Artımlı (streaming) SHA-256 — bağımlılıksız, standart FIPS 180-4.
+struct Sha256 {
+    h: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total: u64,
+}
+
+impl Sha256 {
+    fn new() -> Self {
+        Self {
+            h: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total: 0,
+        }
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for t in 16..64 {
+            let s0 = w[t - 15].rotate_right(7) ^ w[t - 15].rotate_right(18) ^ (w[t - 15] >> 3);
+            let s1 = w[t - 2].rotate_right(17) ^ w[t - 2].rotate_right(19) ^ (w[t - 2] >> 10);
+            w[t] = w[t - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[t - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = self.h;
+        for t in 0..64 {
+            let big_s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(big_s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[t])
+                .wrapping_add(w[t]);
+            let big_s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = big_s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (i, v) in [a, b, c, d, e, f, g, hh].into_iter().enumerate() {
+            self.h[i] = self.h[i].wrapping_add(v);
+        }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total = self.total.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                self.compress(&block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            self.compress(&block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn finalize_hex(mut self) -> String {
+        let bit_len = self.total.wrapping_mul(8);
+        self.update(&[0x80]);
+        while self.buf_len != 56 {
+            self.update(&[0]);
+        }
+        self.update(&bit_len.to_be_bytes());
+        let mut out = String::with_capacity(64);
+        for v in self.h {
+            out.push_str(&format!("{v:08x}"));
+        }
+        out
+    }
+}
+
+/// Testlerde kullanılan tek-seferlik özet yardımcısı (üretim yolu
+/// akışkan hasher kullanır).
+#[cfg(test)]
+fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hasher.finalize_hex()
+}
+
+/// Dosyanın SHA-256 özetini akış hâlinde hesaplar (küçük hex metin).
+fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize_hex())
+}
+
+/// Kurulum yedeği: `<hedef>.bak` (eski sürüm, geri yükleme için).
+fn install_backup_path(target: &Path) -> PathBuf {
+    let mut name = target.as_os_str().to_owned();
+    name.push(".bak");
+    PathBuf::from(name)
+}
+
 /// yt-dlp'yi indirip `<app_data>/bin` altina kurar, sonra `--version` ile dogrular.
 /// `on_progress` her asamada cagrilir (ag katmani olmadan test edilebilir).
 pub async fn install(
@@ -282,9 +488,22 @@ pub async fn install(
         std::fs::create_dir_all(dir).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
     }
     let tmp = target.with_extension("exe.part");
+    let backup = install_backup_path(&target);
+
+    // Sürümü sabitle (G6): ikili ile SHA2-256SUMS aynı etiketten gelsin.
+    // Etiket öğrenilemezse `latest/download` ikilisi + aynı desenli sums
+    // kullanılır; arada sürüm değişirse uyumsuzluk reddedilir (fail-closed).
+    let tag = latest_version(client).await.ok();
+    let (binary_url, sums_url) = release_asset_urls(tag.as_deref());
+    let binary_name = binary_url
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("yt-dlp.exe")
+        .to_string();
 
     let response = client
-        .get(YTDLP_DOWNLOAD_URL)
+        .get(&binary_url)
         .header(reqwest::header::ACCEPT, "application/octet-stream")
         .send()
         .await
@@ -338,9 +557,87 @@ pub async fn install(
         total,
         error: None,
     });
-    std::fs::rename(&tmp, &target).map_err(|e| format!("Yerine konulamadı: {e}"))?;
 
-    // Çalışıyor mu? Bozuksa geri al.
+    // Yayıncı bütünlüğü (G6): beklenen özet önce indirilir, sonra tmp
+    // dosyası onunla karşılaştırılır. Hata/uyumsuzlukta hedefe dokunulmaz:
+    // kurulu eski sürüm aynen kalır.
+    let reject = |tmp: &Path, msg: String| -> String {
+        let _ = std::fs::remove_file(tmp);
+        msg
+    };
+    let sums_text = match async {
+        let resp = client
+            .get(&sums_url)
+            .header(reqwest::header::USER_AGENT, "hydra-dl")
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await;
+        match resp {
+            Ok(resp) if resp.status().is_success() => resp.text().await.map_err(|e| e.to_string()),
+            Ok(resp) => Err(format!("HTTP {}", resp.status())),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    .await
+    {
+        Ok(text) => text,
+        Err(e) => {
+            return Err(reject(
+                &tmp,
+                format!("yt-dlp bütünlük dosyası (SHA2-256SUMS) indirilemedi: {e}; kurulum iptal edildi, eski sürüm korundu."),
+            ));
+        }
+    };
+    let expected = match parse_sha256_sums(&sums_text, &binary_name) {
+        Some(hex) => hex,
+        None => {
+            return Err(reject(
+                &tmp,
+                format!("{binary_name} için SHA-256 kaydı bulunamadı; kurulum iptal edildi, eski sürüm korundu."),
+            ));
+        }
+    };
+    let actual = match sha256_file_hex(&tmp) {
+        Ok(hex) => hex,
+        Err(e) => {
+            return Err(reject(
+                &tmp,
+                format!(
+                    "İndirilen dosya okunamadı: {e}; kurulum iptal edildi, eski sürüm korundu."
+                ),
+            ));
+        }
+    };
+    if !checksum_matches(&actual, &expected) {
+        return Err(reject(
+            &tmp,
+            "yt-dlp SHA-256 doğrulaması başarısız (dosya bozuk ya da değiştirilmiş olabilir); kurulum reddedildi, eski sürüm korundu.".into(),
+        ));
+    }
+
+    // Atomik taşıma (G6): eski sürüm yedeğe alınır, yeni yerine konur;
+    // `--version` denetimi geçemezse eski sürüm geri yüklenir (önceden
+    // bozuk kurulum eskiyi de siliyordu).
+    let had_old = target.exists();
+    if had_old {
+        let _ = std::fs::remove_file(&backup);
+        if let Err(e) = std::fs::rename(&target, &backup) {
+            return Err(reject(
+                &tmp,
+                format!("Eski sürüm yedeklenemedi: {e}; kurulum iptal edildi, eski sürüm korundu."),
+            ));
+        }
+    }
+    if let Err(e) = std::fs::rename(&tmp, &target) {
+        if had_old {
+            let _ = std::fs::rename(&backup, &target);
+        }
+        return Err(format!(
+            "Yeni sürüm yerine konulamadı: {e}; eski sürüm korundu."
+        ));
+    }
+
+    // Çalışıyor mu? Bozuksa yedekten eski sürümü geri yükle.
     let mut cmd = tokio::process::Command::new(&target);
     cmd.arg("--version")
         .stdin(Stdio::null())
@@ -354,9 +651,15 @@ pub async fn install(
     let ok = matches!(&check, Ok(Ok(output)) if output.status.success());
     if !ok {
         let _ = std::fs::remove_file(&target);
+        if had_old {
+            let _ = std::fs::rename(&backup, &target);
+        }
         return Err(
-            "yt-dlp indirildi ama çalıştırılamadı (virüs koruması engellemiş olabilir).".into(),
+            "yt-dlp indirildi ama çalıştırılamadı (virüs koruması engellemiş olabilir); eski sürüm geri yüklendi.".into(),
         );
+    }
+    if had_old {
+        let _ = std::fs::remove_file(&backup);
     }
 
     on_progress(InstallProgress {
@@ -1007,6 +1310,9 @@ pub async fn run(state: Arc<AppState>, id: String, cancel: Arc<CancelToken>, gen
         d.error = None;
         d.finished_at = Some(chrono::Utc::now().timestamp());
         d.file_path = Some(path.clone());
+        // Faz C1/G2: tamamlanmış kayıt aynı kayıttan sürdürülmez; sırlar
+        // (çerez/ek başlık/proxy) kalıcı kayıtta artık tutulmaz.
+        d.clear_secrets_when_finished();
     });
     state.persist();
     state.emit_downloads();
@@ -1438,6 +1744,106 @@ mod tests {
         // Baslik yoksa dosya yerinde kalir.
         let out2 = rename_to_display_name(&out, None, "mp4");
         assert_eq!(out2, out);
+    }
+
+    /// Faz C1/G6: saf SHA-256 bilinen vektörlerle (FIPS 180-4 örnekleri).
+    #[test]
+    fn sha256_bilinen_vektorler() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        // 56 baytlık vektör: dolgu sınırı (56→64) senaryosu.
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    /// G6: parçalı besleme tek seferlikle aynı özeti verir (sınır aşımı);
+    /// dosya özeti de bellek özetiyle aynıdır.
+    #[test]
+    fn sha256_parcali_ve_dosya_ozeti_ayni() {
+        let data: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+        let mut whole = Sha256::new();
+        whole.update(&data);
+        let whole_hex = whole.finalize_hex();
+
+        let mut chunked = Sha256::new();
+        for piece in data.chunks(63) {
+            chunked.update(piece);
+        }
+        assert_eq!(
+            chunked.finalize_hex(),
+            whole_hex,
+            "parcali ozet tek seferle ayni olmali"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yt-dlp.exe");
+        std::fs::write(&path, &data).unwrap();
+        assert_eq!(sha256_file_hex(&path).unwrap(), whole_hex);
+    }
+
+    /// G6: SHA2-256SUMS ayrıştırma + eşleşme kararı (saf fonksiyonlar).
+    #[test]
+    fn sha256sums_ayristirilir_ve_dogrulanir() {
+        // 2026.12.12 yayınındaki gerçek satır biçimi.
+        let sums = "\
+64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf  yt-dlp\n\
+4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6  yt-dlp.exe\n";
+        assert_eq!(
+            parse_sha256_sums(sums, "yt-dlp.exe").as_deref(),
+            Some("4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6")
+        );
+        assert_eq!(parse_sha256_sums(sums, "yok.exe"), None);
+        // İkili işaretli satır (`*ad`) ve büyük harfli hex kabul edilir.
+        let marked =
+            "4ECF269CF8D492DF9A1E5C8B52658A2B531BB18CB7739045229707FA3D8C76B6 *yt-dlp.exe\n";
+        assert_eq!(
+            parse_sha256_sums(marked, "yt-dlp.exe").as_deref(),
+            Some("4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6")
+        );
+        // Eşleşme kararı: bire bir / büyük harf eşleşir, farklı ya da
+        // kısa değer eşleşmez.
+        let good = "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6";
+        assert!(checksum_matches(good, good));
+        assert!(checksum_matches(&good.to_uppercase(), good));
+        assert!(!checksum_matches(good, &"0".repeat(64)));
+        assert!(!checksum_matches("kisa", good));
+        // Bozuk satır beklenen kaydı gizlemez.
+        let bozuk = format!("bozuk-satir\n{good}  yt-dlp.exe\n");
+        assert_eq!(
+            parse_sha256_sums(&bozuk, "yt-dlp.exe").as_deref(),
+            Some(good)
+        );
+    }
+
+    /// G6: sürüm sabitlenirse ikili ve sums aynı etiketten; yoksa
+    /// `latest/download` desenine düşülür.
+    #[test]
+    fn sums_adresleri_etikete_sabitlenir() {
+        let (bin, sums) = release_asset_urls(Some("2026.12.12"));
+        assert_eq!(
+            bin,
+            "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe"
+        );
+        assert_eq!(
+            sums,
+            "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/SHA2-256SUMS"
+        );
+        let (bin2, sums2) = release_asset_urls(None);
+        assert_eq!(bin2, YTDLP_DOWNLOAD_URL);
+        assert!(sums2.ends_with("/latest/download/SHA2-256SUMS"));
+        let (_, sums3) = release_asset_urls(Some("  "));
+        assert!(
+            sums3.ends_with("/latest/download/SHA2-256SUMS"),
+            "bos etiket latest sayilir"
+        );
     }
 
     #[test]
