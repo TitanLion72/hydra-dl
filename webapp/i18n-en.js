@@ -571,4 +571,14 @@ export const EN = {
   "dil": "language",
   " (erişim anahtarı dahil)": " (including access token)",
 
+  // --- U11 kalan dinamik metinler (aria-label + "Ekleniyor…") ---------------
+  "%1 — duraklat": "%1 — pause",
+  "%1 — devam ettir": "%1 — resume",
+  "%1 — iptal et": "%1 — cancel",
+  "%1 — dosya yolunu kopyala": "%1 — copy file path",
+  "%1 — listeden sil": "%1 — remove from list",
+  "Ekleniyor…": "Adding…",
+  "Eklendi: %1": "Added: %1",
+  "indirme": "download",
+
 };

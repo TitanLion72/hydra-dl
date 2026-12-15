@@ -1,11 +1,13 @@
 // Dayaniklilik soak testi: N eszamanli indirme, hepsi bozulmadan bitmeli.
 //
-// Gercek uygulamaya (yakalama API'si) baglanir; her indirme kendi dosya adini ve
+// Gercek uygulamaya (web API'si) baglanir; her indirme kendi dosya adini ve
 // icerigini tasir, boylece karisiklik (yanlis parca birlestirme) yakalanir.
 //
 // Kullanim:
-//   node tools/soak.mjs --capture-port 6712 --count 10
-//   node tools/soak.mjs --capture-port 6712 --count 20 --size 8
+//   node tools/soak.mjs --port 6790 --count 10 [--token abc]
+//   node tools/soak.mjs --port 6790 --count 20 --size 8
+// Token: --token bayragi ya da HYDRA_WEB_TOKEN ortam degiskeni.
+// Eski --capture-port bayragi artik yok sayilir (uyari yazilir).
 import http from "node:http";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, stat } from "node:fs/promises";
@@ -16,7 +18,30 @@ function arg(name, fallback) {
   return index !== -1 && process.argv[index + 1] ? process.argv[index + 1] : fallback;
 }
 
-const capturePort = Number(arg("capture-port", "6712"));
+if (process.argv.includes("--capture-port")) {
+  console.warn("[soak] UYARI: --capture-port artık kullanılmıyor; web API'si (--port, varsayılan 6790) kullanılıyor.");
+}
+const webPort = Number(arg("port", process.env.HYDRA_WEB_PORT ?? "6790"));
+const token = arg("token", process.env.HYDRA_WEB_TOKEN ?? "");
+const base = `http://127.0.0.1:${webPort}`;
+
+function hydraHeaders(extra = {}) {
+  return token ? { ...extra, "x-hydra-token": token } : extra;
+}
+
+async function hydraFetch(pathname, init = {}) {
+  const response = await fetch(`${base}${pathname}`, { ...init, headers: hydraHeaders(init.headers) });
+  if (response.status === 401) {
+    throw new Error("Web API token reddetti (401): --token veya HYDRA_WEB_TOKEN ile doğru tokenı ver.");
+  }
+  return response;
+}
+
+function webDownError() {
+  return new Error(
+    `Web sunucusuna ulaşılamadı (${base}): web sunucusu kapalı olabilir — uygulamada Ayarlar → Telefon / web arayüzünden açıp portu kontrol et. Token gerekiyorsa --token veya HYDRA_WEB_TOKEN ver.`,
+  );
+}
 const count = Number(arg("count", "10"));
 // MB cinsinden; her dosya farkli boyutta olur (kucuk/orta/buyuk karisimi).
 const maxMb = Number(arg("size", "4"));
@@ -119,16 +144,20 @@ async function main() {
   const { server, port } = await startServer(payloads);
   const started = Date.now();
   try {
-    await waitFor("Hydra yakalama sunucusu", 90_000, async () => {
-      const response = await fetch(`http://127.0.0.1:${capturePort}/health`);
-      return response.ok;
-    });
+    try {
+      await waitFor("Hydra web sunucusu", 90_000, async () => {
+        const response = await fetch(`${base}/health`);
+        return response.ok;
+      });
+    } catch {
+      throw webDownError();
+    }
     console.log(`[soak] ${count} eszamanli indirme, en fazla ${maxMb} MB, dizin: ${targetDir}`);
 
     // Mevcut kayitlarin kimliklerini sakla: temizlikte yalniz yeniler silinsin.
     const beforeIds = new Set();
     try {
-      const existing = await (await fetch(`http://127.0.0.1:${capturePort}/downloads`)).json();
+      const existing = await (await hydraFetch(`/downloads`)).json();
       if (Array.isArray(existing)) {
         for (const entry of existing) beforeIds.add(entry.id);
       }
@@ -137,11 +166,11 @@ async function main() {
     }
 
     const adds = await Promise.all(      expected.map(async (item) => {
-        const url =
-          `http://127.0.0.1:${capturePort}/add?url=` +
-          encodeURIComponent(`http://127.0.0.1:${port}/file/${item.index}`) +
-          `&dir=${encodeURIComponent(targetDir)}`;
-        const response = await fetch(url);
+        const response = await hydraFetch(`/add`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ url: `http://127.0.0.1:${port}/file/${item.index}`, dir: targetDir }),
+        });
         if (!response.ok) throw new Error(`add ${response.status}`);
         const body = await response.json();
         if (!body.ok) throw new Error(`Ekleme basarisiz: ${JSON.stringify(body)}`);
@@ -187,7 +216,7 @@ async function main() {
 
     // Temizlik: kayitlar kullanicinin gecmisine dusmesin, dosyalar diskte kalmasin.
     try {
-      const list = await (await fetch(`http://127.0.0.1:${capturePort}/downloads`)).json();
+      const list = await (await hydraFetch(`/downloads`)).json();
       if (Array.isArray(list)) {
         const added = list.filter(
           (entry) =>
@@ -197,7 +226,7 @@ async function main() {
         );
         await Promise.all(
           added.map((entry) =>
-            fetch(`http://127.0.0.1:${capturePort}/downloads/${entry.id}`, {
+            hydraFetch(`/downloads/${entry.id}`, {
               method: "DELETE",
             }).catch(() => undefined),
           ),

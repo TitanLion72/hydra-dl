@@ -12,7 +12,7 @@ npm.cmd run build                            # yalnız arayüz (tsc + vite)
 cargo fmt   --manifest-path src-tauri\Cargo.toml
 cargo clippy --manifest-path src-tauri\Cargo.toml --all-targets -- -D warnings
 cargo test  --manifest-path src-tauri\Cargo.toml
-node tools/e2e.mjs --capture-port 6712 --dir "$env:TEMP\hydra-e2e"   # uygulama açıkken
+node tools/e2e.mjs --port 6790 --dir "$env:TEMP\hydra-e2e"          # uygulama açıkken (web açık; tokenliyse --token/HYDRA_WEB_TOKEN)
 node tools/web-smoke.mjs --port 6790                                 # web API'si (opsiyonel)
 node tools/web-ui-check.mjs                                          # web (telefon) arayüzü (mock API)
 node tools/security-check.mjs                        # sır/yol/XSS taraması
@@ -20,8 +20,8 @@ node tools/hygiene.mjs                               # depo/disk sağlığı
 node tools/build-extension.mjs                       # eklenti paketleri
 node tools/ui-harness/run.mjs                        # masaüstü UI (mock API)
 node tools/test-links.mjs · test-virtual.mjs · test-i18n.mjs · audit-i18n.mjs · test-schedule.mjs
-node tools/soak.mjs --capture-port 6712 --count 10    # eşzamanlı indirme (uygulama açıkken)
-node tools/hang-check.mjs                             # askıda sunucu → zaman aşımı (uygulama açıkken)
+node tools/soak.mjs --port 6790 --count 10            # eşzamanlı indirme (uygulama açıkken, web açık)
+node tools/hang-check.mjs --port 6790                 # askıda sunucu → zaman aşımı (uygulama açıkken, web açık)
 node tools/release.mjs <x.y.z> [--dry-run]            # yayınla (anahtar parolası sorulur)
 node tools/nsis-sign.mjs --check                      # kod imzalama hazır mı? (sertifika opsiyonel)
 node tools/net-capture-check.mjs                     # eklenti ağ yakalama

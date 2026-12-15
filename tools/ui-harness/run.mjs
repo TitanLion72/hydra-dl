@@ -1334,9 +1334,29 @@ export async function check() {
       "H4: web kapaliyken token bos olsa da uyari gizli",
     );
     await page.locator("label.switch:has(#set-web)").click();
+    // G5: kapalı→açık geçişinde token boşsa güvenli anahtar üretilir
+    // (32 hex karakter); uyarı bu yüzden geri gelmez, üretim bildirimi görünür.
+    await page.waitForFunction(
+      () => /^[0-9a-f]{32}$/.test(document.querySelector("#set-web-token")?.value ?? ""),
+      null,
+      { timeout: 10_000 },
+    );
+    const generatedToken = await page.locator("#set-web-token").inputValue();
     check(
-      await page.locator("#web-token-warning").isVisible(),
-      "H4: web tekrar acilinca uyari geri gelir",
+      /^[0-9a-f]{32}$/.test(generatedToken),
+      `G5: web tekrar acilinca 32 karakterlik token uretildi (${generatedToken.length} karakter)`,
+    );
+    check(
+      !(await page.locator("#web-token-warning").isVisible()),
+      "G5: uretilen token ile uyari gizli kalir",
+    );
+    check(
+      await page.locator("#web-token-generated").isVisible(),
+      "G5: token uretildigi bildirimi gorunur",
+    );
+    check(
+      ((await page.locator("#web-token-generated").textContent()) ?? "").includes("token'ı üretildi"),
+      "G5: uretim bildirimi metni dogru",
     );
     // Sonraki kaydetme akisi mock varsayilaniyla devam etmeli.
     await page.fill("#set-web-token", expected.webToken);
@@ -1682,10 +1702,12 @@ export async function check() {
     const openMs = Date.now() - openedAt;
     check(openMs < 500, `ayarlar ${openMs} ms'de acildi (1,5 sn'lik yavas api'ye ragmen)`);
     check(await page.locator("#save-settings").isDisabled(), "veri gelmeden kaydet dugmesi kilitli");
+    // Alanlar önbellekten hemen dolabilir; asıl senkron işareti Kaydet'in
+    // yeniden etkinleşmesi (appInfo gecikmesi bitince `finally` açar).
     await page.waitForFunction(
       () => {
-        const input = document.querySelector("#set-dir");
-        return input instanceof HTMLInputElement && input.value.trim().length > 0;
+        const btn = document.querySelector("#save-settings");
+        return btn instanceof HTMLButtonElement && !btn.disabled;
       },
       null,
       { timeout: 10_000 },

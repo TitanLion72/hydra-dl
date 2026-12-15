@@ -10,7 +10,7 @@ import {
   type Settings,
   type YtdlpStatus,
 } from "./api";
-import { localizeDom, setLanguage, tt } from "./i18n";
+import { localizeDom, setLanguage, t, tt } from "./i18n";
 import {
   checkForUpdate,
   reportPendingFailure,
@@ -342,8 +342,9 @@ async function bootstrap() {
   urlInput.focus();
 
   if ("isTauri" in window) {
-    addHint.textContent =
-      "İpucu: tarayıcı eklentisiyle bağlantıları tek tıkla buraya gönder. Ctrl+L adres çubuğu, Ctrl+, ayarlar.";
+    addHint.textContent = t(
+      "İpucu: tarayıcı eklentisiyle bağlantıları tek tıkla buraya gönder. Ctrl+L adres çubuğu, Ctrl+, ayarlar.",
+    );
   }
 }
 

@@ -31,8 +31,9 @@ async function createMenus() {
     // (tıklama akışı link/src yoksa pageUrl'i hedef alır).
     contexts: ["link", "video", "audio", "image", "page"],
   });
-  // "Bu sayfayı incele" paneli açar; panel kapalıysa menüde de görünmesin.
-  if (settings.showPanel) {
+  // "Bu sayfayı incele" paneli açar; panel kuralı (U4) kapalıysa menüde de
+  // görünmesin — menü, indirmenin panel açıp açmayacağıyla tutarlı olsun.
+  if (shouldShowDownloadPanel(settings)) {
     await create({
       id: MENU_INSPECT,
       title: "Bu sayfayı incele",
@@ -85,10 +86,12 @@ async function addDirect(payload) {
   }
 }
 
-// showPanel açıksa IDM tarzı seçenek ekranı, kapalıysa doğrudan kuyruğa.
+// U4 tek kuralı (shared.js `shouldShowDownloadPanel`): panel sorulması
+// `askOnDownload || showPanel` ise IDM tarzı seçenek ekranı, ikisi de
+// kapalıysa doğrudan kuyruğa.
 async function handleDownloadRequest(payload) {
   const settings = await getSettings();
-  if (settings.showPanel) {
+  if (shouldShowDownloadPanel(settings)) {
     return openPanel(payload.url, payload.referer, payload.title, payload.tabId);
   }
   return addDirect({
@@ -154,7 +157,7 @@ HX.api.contextMenus.onClicked.addListener((info, tab) => {
     if (!pageUrl) return;
     const inspectPage = async () => {
       const settings = await getSettings();
-      if (settings.showPanel) {
+      if (shouldShowDownloadPanel(settings)) {
         await openPanel(pageUrl, pageUrl, tab?.title, tab?.id);
         return;
       }
@@ -278,7 +281,7 @@ HX.api.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 HX.api.storage.onChanged.addListener((changes, area) => {
   if (area !== "sync") return;
-  if (changes.showPanel) void createMenus();
+  if (changes.showPanel || changes.askOnDownload) void createMenus();
   if (changes.hunterEnabled) void broadcastHunter(changes.hunterEnabled.newValue === true);
   if (changes.hoverDownload) void broadcastHover(changes.hoverDownload.newValue === true);
   if (changes.netCapture) void syncNetCapture(changes.netCapture.newValue === true);

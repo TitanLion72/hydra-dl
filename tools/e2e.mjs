@@ -1,5 +1,7 @@
-// Uctan uca duman testi: yerel Range destekli sunucu -> Hydra yakalama API'si -> inen dosya.
-// Kullanim: node tools/e2e.mjs --capture-port 6712 --dir C:\tmp\hydra-e2e
+// Uctan uca duman testi: yerel Range destekli sunucu -> Hydra web API'si -> inen dosya.
+// Kullanim: node tools/e2e.mjs --port 6790 --dir C:\tmp\hydra-e2e [--token abc]
+// Token: --token bayragi ya da HYDRA_WEB_TOKEN ortam degiskeni (token yoksa bos).
+// Eski --capture-port bayragi artik yok sayilir; web portu kullanilir (uyari yazilir).
 import http from "node:http";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, rm } from "node:fs/promises";
@@ -10,7 +12,30 @@ function arg(name, fallback) {
   return index >= 0 && process.argv[index + 1] ? process.argv[index + 1] : fallback;
 }
 
-const capturePort = Number(arg("capture-port", "6712"));
+if (process.argv.includes("--capture-port")) {
+  console.warn("[e2e] UYARI: --capture-port artık kullanılmıyor; web API'si (--port, varsayılan 6790) kullanılıyor.");
+}
+const webPort = Number(arg("port", process.env.HYDRA_WEB_PORT ?? "6790"));
+const token = arg("token", process.env.HYDRA_WEB_TOKEN ?? "");
+const base = `http://127.0.0.1:${webPort}`;
+
+function hydraHeaders(extra = {}) {
+  return token ? { ...extra, "x-hydra-token": token } : extra;
+}
+
+async function hydraFetch(pathname, init = {}) {
+  const response = await fetch(`${base}${pathname}`, { ...init, headers: hydraHeaders(init.headers) });
+  if (response.status === 401) {
+    throw new Error("Web API token reddetti (401): --token veya HYDRA_WEB_TOKEN ile doğru tokenı ver.");
+  }
+  return response;
+}
+
+function webDownError() {
+  return new Error(
+    `Web sunucusuna ulaşılamadı (${base}): web sunucusu kapalı olabilir — uygulamada Ayarlar → Telefon / web arayüzünden açıp portu kontrol et. Token gerekiyorsa --token veya HYDRA_WEB_TOKEN ver.`,
+  );
+}
 /** Bu kosu baslamadan once var olan kayitlar (temizlikte korunur). */
 const beforeIds = new Set();
 const targetDir = path.resolve(arg("dir", path.join(process.env.TEMP ?? ".", "hydra-e2e")));
@@ -125,15 +150,19 @@ async function main() {
 async function run(port) {
   console.log(`[e2e] test sunucusu :${port}, ${size} bayt`);
 
-  await waitFor("Hydra yakalama sunucusu", 90_000, async () => {
-    const response = await fetch(`http://127.0.0.1:${capturePort}/health`);
-    return response.ok;
-  });
-  console.log("[e2e] Hydra yakalama sunucusu hazir");
+  try {
+    await waitFor("Hydra web sunucusu", 90_000, async () => {
+      const response = await fetch(`${base}/health`);
+      return response.ok;
+    });
+  } catch {
+    throw webDownError();
+  }
+  console.log("[e2e] Hydra web sunucusu hazir");
 
   // Mevcut kayitlar: temizlikte yalniz bu kosuda eklenenler silinsin.
   try {
-    const existing = await (await fetch(`http://127.0.0.1:${capturePort}/downloads`)).json();
+    const existing = await (await hydraFetch(`/downloads`)).json();
     if (Array.isArray(existing)) {
       for (const entry of existing) beforeIds.add(entry.id);
     }
@@ -141,11 +170,13 @@ async function run(port) {
     // Liste alinamazsa temizlik yalniz yol eslesmesiyle yapilir.
   }
 
-  const addUrl =
-    `http://127.0.0.1:${capturePort}/add?url=` +
-    encodeURIComponent(`http://127.0.0.1:${port}/file`) +
-    `&dir=${encodeURIComponent(targetDir)}`;
-  const added = await (await fetch(addUrl)).json();
+  const added = await (
+    await hydraFetch(`/add`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: `http://127.0.0.1:${port}/file`, dir: targetDir }),
+    })
+  ).json();
   if (!added.ok) throw new Error(`Ekleme basarisiz: ${JSON.stringify(added)}`);
   const filename = added.filename;
   console.log(`[e2e] kuyruga eklendi: ${filename} (${added.totalBytes} bayt, medya=${added.media})`);
@@ -161,8 +192,8 @@ async function run(port) {
   });
   console.log("[e2e] dosya boyutu tamam");
 
-  // Sonucu yakalama API'sinden de dogrula (durum kaydi ile disk tutarli mi).
-  const listResponse = await fetch(`http://127.0.0.1:${capturePort}/health`);
+  // Sonucu web API'sinden de dogrula (durum kaydi ile disk tutarli mi).
+  const listResponse = await fetch(`${base}/health`);
   const health = await listResponse.json();
   if (!health) throw new Error("health yaniti bos");
 
@@ -178,11 +209,13 @@ async function run(port) {
 
   // --- Gecici hata (503 + Retry-After) sonrasi devam ---------------------
   const meta = await (await fetch(`http://127.0.0.1:${port}/flaky-meta`)).json();
-  const flakyAdd =
-    `http://127.0.0.1:${capturePort}/add?url=` +
-    encodeURIComponent(`http://127.0.0.1:${port}/flaky`) +
-    `&dir=${encodeURIComponent(targetDir)}`;
-  const flakyAdded = await (await fetch(flakyAdd)).json();
+  const flakyAdded = await (
+    await hydraFetch(`/add`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: `http://127.0.0.1:${port}/flaky`, dir: targetDir }),
+    })
+  ).json();
   if (!flakyAdded.ok) throw new Error(`503'lu ekleme basarisiz: ${JSON.stringify(flakyAdded)}`);
   console.log(`[e2e] 503'lu kaynak eklendi: ${flakyAdded.filename}`);
 
@@ -215,7 +248,7 @@ async function run(port) {
  */
 async function removeTestRecords() {
   try {
-    const list = await (await fetch(`http://127.0.0.1:${capturePort}/downloads`)).json();
+    const list = await (await hydraFetch(`/downloads`)).json();
     if (!Array.isArray(list)) return;
     const junk = list.filter(
       (entry) =>
@@ -225,7 +258,7 @@ async function removeTestRecords() {
     );
     await Promise.all(
       junk.map((entry) =>
-        fetch(`http://127.0.0.1:${capturePort}/downloads/${entry.id}`, {
+        hydraFetch(`/downloads/${entry.id}`, {
           method: "DELETE",
         }).catch(() => undefined),
       ),

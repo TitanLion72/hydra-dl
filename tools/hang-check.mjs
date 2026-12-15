@@ -2,11 +2,44 @@
 //
 // Sunucu baglanir, basliklari gonderir, govdeyi ASLA gondermez. Once (v0.6.3)
 // indirme sonsuza kadar asili kaliyordu; v0.6.4'te ~30 sn'de hata vermeli.
+//
+// Kullanim: node tools/hang-check.mjs --port 6790 [--token abc]
+// Token: --token bayragi ya da HYDRA_WEB_TOKEN ortam degiskeni.
+// Eski --capture-port / HYDRA_PORT (6712) artik yok sayilir (uyari yazilir);
+// liste/silme web API'sinden yapilir.
 import http from "node:http";
 import { mkdir, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 
-const capturePort = Number(process.env.HYDRA_PORT ?? 6712);
+function arg(name, fallback) {
+  const index = process.argv.indexOf(`--${name}`);
+  return index !== -1 && process.argv[index + 1] ? process.argv[index + 1] : fallback;
+}
+
+if (process.argv.includes("--capture-port") || process.env.HYDRA_PORT) {
+  console.warn("[hang] UYARI: --capture-port/HYDRA_PORT (6712) artık kullanılmıyor; web API'si (--port, varsayılan 6790) kullanılıyor.");
+}
+const webPort = Number(arg("port", process.env.HYDRA_WEB_PORT ?? "6790"));
+const token = arg("token", process.env.HYDRA_WEB_TOKEN ?? "");
+const base = `http://127.0.0.1:${webPort}`;
+
+function hydraHeaders(extra = {}) {
+  return token ? { ...extra, "x-hydra-token": token } : extra;
+}
+
+async function hydraFetch(pathname, init = {}) {
+  const response = await fetch(`${base}${pathname}`, { ...init, headers: hydraHeaders(init.headers) });
+  if (response.status === 401) {
+    throw new Error("Web API token reddetti (401): --token veya HYDRA_WEB_TOKEN ile doğru tokenı ver.");
+  }
+  return response;
+}
+
+function webDownError() {
+  return new Error(
+    `Web sunucusuna ulaşılamadı (${base}): web sunucusu kapalı olabilir — uygulamada Ayarlar → Telefon / web arayüzünden açıp portu kontrol et. Token gerekiyorsa --token veya HYDRA_WEB_TOKEN ver.`,
+  );
+}
 const targetDir = path.join(process.env.TEMP ?? ".", "hydra-hang-check");
 const limitSeconds = Number(process.env.HANG_LIMIT ?? 150);
 
@@ -31,7 +64,7 @@ const server = http.createServer((req, res) => {
 
 /** Hydra'nin bu dizindeki kayitlarini okur. */
 async function records() {
-  const response = await fetch(`http://127.0.0.1:${capturePort}/downloads`);
+  const response = await hydraFetch(`/downloads`);
   const list = await response.json();
   return list.filter((item) => typeof item.dir === "string" && item.dir.includes("hydra-hang-check"));
 }
@@ -44,11 +77,21 @@ async function main() {
   const port = server.address().port;
   console.log(`[hang] sunucu :${port}, hedef ${targetDir}`);
 
-  const addUrl =
-    `http://127.0.0.1:${capturePort}/add?url=` +
-    encodeURIComponent(`http://127.0.0.1:${port}/hang`) +
-    `&dir=${encodeURIComponent(targetDir)}`;
-  const added = await (await fetch(addUrl)).json();
+  let healthOk = false;
+  try {
+    healthOk = (await fetch(`${base}/health`)).ok;
+  } catch {
+    healthOk = false;
+  }
+  if (!healthOk) throw webDownError();
+
+  const added = await (
+    await hydraFetch(`/add`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: `http://127.0.0.1:${port}/hang`, dir: targetDir }),
+    })
+  ).json();
   if (!added.ok) throw new Error(`ekleme basarisiz: ${JSON.stringify(added)}`);
   console.log(`[hang] eklendi: ${added.filename}`);
 
@@ -85,7 +128,7 @@ async function main() {
   console.log(`[hang] hedef dizinde dosya: ${files.length === 0 ? "yok (dogru)" : files.join(", ")}`);
 
   // Temizlik: kayit + dizin.
-  await fetch(`http://127.0.0.1:${capturePort}/downloads/${final.id}`, { method: "DELETE" }).catch(
+  await hydraFetch(`/downloads/${final.id}`, { method: "DELETE" }).catch(
     () => undefined,
   );
   await rm(targetDir, { recursive: true, force: true });

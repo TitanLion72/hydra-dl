@@ -77,6 +77,29 @@ async function getSettings() {
   }
 }
 
+/**
+ * U4 tek kuralı: indirmede panel sorulur mu?
+ *
+ * `askOnDownload` (options: "Her indirmede onay iste") ile `showPanel`
+ * (popup/options: "Her indirmede panel göster") iki ayrı yüzeyden aynı
+ * niyeti söyleyen iki opt-in ayarıdır; ikisi de varsayılan açık gelir.
+ * Panel, **biri bile açıksa** sorulur (`askOnDownload || showPanel`);
+ * doğrudan indirme yalnız **ikisi de kapalıyken** olur.
+ *
+ * Gerekçe: iki ayardan birini kapatmak diğer yüzeyi bilen kullanıcıyı
+ * sessizce doğrudan indirmeye düşürmesin (geriye uyum); "onay isteme,
+ * doğrudan indir" diyen kullanıcının tek seferde kapatacağı anahtar
+ * popup'taki panel anahtarıdır, options'taki onay anahtarı da aynı
+ * kararı güçlendirir. `askOnDownload` eskiden indirme kararında hiç
+ * okunmuyordu (yalnız saklanıyordu); artık bu kurala dahil.
+ *
+ * `getSettings` normalizasyonuyla aynı: tanımsız = açık (varsayılan).
+ */
+function shouldShowDownloadPanel(settings) {
+  if (!settings) return true;
+  return settings.askOnDownload !== false || settings.showPanel !== false;
+}
+
 async function saveSettings(patch) {
   const clean = {};
   if (patch && patch.port !== undefined) {
@@ -289,6 +312,7 @@ if (typeof window !== "undefined") {
     HydraError,
     getSettings,
     saveSettings,
+    shouldShowDownloadPanel,
     normalizePort,
     hydraBase,
     hydraFetch,

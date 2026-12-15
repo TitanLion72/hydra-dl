@@ -361,6 +361,50 @@ check("popup avcı/hover 'açık' mesajı health sonucuna bağlı", () => {
   );
 });
 
+// ---------------------------------------------------------------- U4: panel/onay kuralı
+//
+// Tek kural: panel = askOnDownload || showPanel (shared.js). İkisi de
+// kapalıysa doğrudan indirme. askOnDownload eskiden yalnız saklanıyor,
+// indirme kararında hiç okunmuyordu.
+
+const sharedSrc = files.get("shared.js");
+const shared = (() => {
+  const ctx = vm.createContext({ console });
+  ctx.window = ctx;
+  ctx.self = ctx;
+  vm.runInContext(sharedSrc, ctx);
+  return ctx.HydraShared;
+})();
+
+check("U4: shouldShowDownloadPanel doğruluk tablosu (ask || showPanel)", () => {
+  assert.equal(typeof shared.shouldShowDownloadPanel, "function", "HydraShared.shouldShowDownloadPanel yok");
+  const f = shared.shouldShowDownloadPanel;
+  assert.equal(f({ askOnDownload: true, showPanel: true }), true, "ikisi açık → panel");
+  assert.equal(f({ askOnDownload: true, showPanel: false }), true, "yalnız ask açık → panel (yeni davranış)");
+  assert.equal(f({ askOnDownload: false, showPanel: true }), true, "yalnız showPanel açık → panel (geriye uyum)");
+  assert.equal(f({ askOnDownload: false, showPanel: false }), false, "ikisi kapalı → doğrudan indir");
+  assert.equal(f({}), true, "tanımsız alanlar varsayılan açık sayılır");
+  assert.equal(f(undefined), true, "ayar yoksa varsayılan panel");
+});
+
+check("U4: background indirme kararı tek kuralı kullanır (yalnız showPanel değil)", () => {
+  const bg = files.get("background.js");
+  const start = bg.indexOf("async function handleDownloadRequest");
+  const end = bg.indexOf("async function broadcastToTabs");
+  assert.ok(start >= 0 && end > start, "handleDownloadRequest gövdesi bulunamadı");
+  const body = bg.slice(start, end);
+  assert.ok(body.includes("shouldShowDownloadPanel(settings)"), "handleDownloadRequest tek kuralı kullanmıyor");
+  assert.ok(!body.includes("settings.showPanel"), "handleDownloadRequest hâlâ yalnız showPanel'a bakıyor");
+  assert.ok(bg.includes("changes.askOnDownload"), "ask değişince menüler tazelenmiyor");
+});
+
+check("U4: askOnDownload options'ta saklanır + shared'da normalize edilir", () => {
+  const options = files.get("options.js");
+  assert.ok(options.includes("askOnDownload: el.ask.checked"), "options askOnDownload'ı kaydetmiyor");
+  assert.ok(sharedSrc.includes("askOnDownload: stored.askOnDownload !== false"), "getSettings askOnDownload normalizasyonu yok");
+  assert.ok(sharedSrc.includes("askOnDownload: true"), "askOnDownload varsayılanı açık değil");
+});
+
 // ---------------------------------------------------------------- paketler
 
 const chromeManifestPath = path.join(root, "build/extensions/chrome/manifest.json");

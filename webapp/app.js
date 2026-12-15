@@ -598,12 +598,12 @@ function updateRow(row, download) {
       if (!button) continue;
       const visible = list.includes(key);
       button.hidden = !visible;
-      const label = download.filename || "indirme";
-      if (key === "pause") button.setAttribute("aria-label", `${label} — duraklat`);
-      if (key === "resume") button.setAttribute("aria-label", `${label} — devam ettir`);
-      if (key === "cancel") button.setAttribute("aria-label", `${label} — iptal et`);
-      if (key === "copy") button.setAttribute("aria-label", `${label} — dosya yolunu kopyala`);
-      if (key === "remove") button.setAttribute("aria-label", `${label} — listeden sil`);
+      const label = download.filename || t("indirme");
+      if (key === "pause") button.setAttribute("aria-label", tt`${label} — duraklat`);
+      if (key === "resume") button.setAttribute("aria-label", tt`${label} — devam ettir`);
+      if (key === "cancel") button.setAttribute("aria-label", tt`${label} — iptal et`);
+      if (key === "copy") button.setAttribute("aria-label", tt`${label} — dosya yolunu kopyala`);
+      if (key === "remove") button.setAttribute("aria-label", tt`${label} — listeden sil`);
     }
     row.actions = signature;
   }
@@ -1382,7 +1382,8 @@ async function addFromProbe() {
   const button = els.sheetAdd;
   button.disabled = true;
   const previous = button.textContent;
-  button.textContent = "Ekleniyor…";
+  const addingText = t("Ekleniyor…");
+  button.textContent = addingText;
 
   // Format gönderim kuralı masaüstü inspect.ts ile aynı (U3):
   // HLS varyant adresi ve `dash:` önekli DASH temsili yerel motorla iner
@@ -1416,7 +1417,7 @@ async function addFromProbe() {
     probe.files.every((file) => !file.included)
   ) {
     showToast("En az bir dosya seçmelisin.", "error");
-    button.textContent = previous === "Ekleniyor…" ? "İndir" : previous;
+    button.textContent = previous === addingText ? t("İndir") : previous;
     syncSheetAdd();
     return;
   }
@@ -1441,7 +1442,7 @@ async function addFromProbe() {
   } catch (error) {
     showToast(error.message || "İndirme eklenemedi.", "error");
   } finally {
-    button.textContent = previous === "Ekleniyor…" ? "İndir" : previous;
+    button.textContent = previous === addingText ? t("İndir") : previous;
     syncSheetAdd();
   }
 }
@@ -1898,7 +1899,7 @@ async function addBulk() {
   els.bulkAdd.disabled = true;
   try {
     for (let index = 0; index < total; index += 1) {
-      els.bulkAdd.textContent = `Ekleniyor ${index + 1}/${total}…`;
+      els.bulkAdd.textContent = tt`Ekleniyor ${index + 1}/${total}…`;
       try {
         // Kısa yoldan ekleme: en iyi kalite. Format seçmek için "İncele" var.
         await api(ENDPOINTS.add, { method: "POST", body: { url: result.links[index] } });
@@ -2046,12 +2047,12 @@ function bindNewForm() {
 
     els.newAdd.disabled = true;
     els.newStatus.classList.remove("is-error", "is-ok");
-    els.newStatus.textContent = "Ekleniyor…";
+    els.newStatus.textContent = t("Ekleniyor…");
     try {
       const result = await api(ENDPOINTS.add, { method: "POST", body });
       if (result && result.ok === false) throw new Error(result.error || "Eklenemedi.");
       els.newStatus.classList.add("is-ok");
-      els.newStatus.textContent = `Eklendi: ${(result && result.filename) || url}`;
+      els.newStatus.textContent = tt`Eklendi: ${(result && result.filename) || url}`;
       els.newUrl.value = "";
       els.newFilename.value = "";
       showToast("İndirmeye eklendi.");
