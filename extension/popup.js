@@ -111,7 +111,9 @@ el.addManual.addEventListener("click", async () => {
     say("Bu bir bağlantı adresi değil.", "err");
     return;
   }
-  if (settings.showPanel) {
+  // Tek kural (U4): panel gösterimi askOnDownload || showPanel —
+  // background ile aynı kararı ver (popup eskiden yalnız showPanel'e bakıyordu).
+  if (H.shouldShowDownloadPanel(settings)) {
     await openPanel(url, currentTab?.url, currentTab?.title);
     window.close();
     return;
@@ -164,8 +166,10 @@ el.hoverDownload.addEventListener("change", async () => {
 
 el.showPanel.addEventListener("change", async () => {
   settings = await H.saveSettings({ showPanel: el.showPanel.checked });
+  // Mesaj ortak kuralı yansıtsın: tek başına showPanel'i kapatmak,
+  // askOnDownload açıksa paneli kapatmaz.
   say(
-    el.showPanel.checked
+    H.shouldShowDownloadPanel(settings)
       ? "İndirmelerde seçenek paneli açılacak."
       : "İndirmeler doğrudan kuyruğa eklenecek.",
     "",

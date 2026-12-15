@@ -274,6 +274,7 @@
 
 .sheet-foot .primary {
   flex: 1;
+  text-align: center;
 }
 
 .qr-row {

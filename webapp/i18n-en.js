@@ -398,6 +398,8 @@ export const EN = {
   "Yarım kalanları sürdür": "Resume unfinished",
   "İndirme klasörü": "Download folder",
   "Erişim anahtarı": "Access token",
+  "Bu cihazın bağlantı anahtarı": "This device's connection key",
+  "Sunucunun erişim anahtarı": "Server access token",
   "(masaüstünde değiştirilir)": "(change it on desktop)",
   "boş = token yok": "empty = no token",
   "İndirme filtresi": "Download filter",
