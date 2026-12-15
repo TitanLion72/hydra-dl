@@ -49,9 +49,13 @@ jobs:
 
       # Kalite kapısı tek kaynak: tools/gate.mjs (yerelde de aynı komut).
       # Tam koşum: tarayıcı harness'ları dahil (A11 — gerçek istemci-sunucu
-      # akışı da kapının parçası; aşağıda Playwright Chromium kurulur).
-      - name: Playwright Chromium kur (harness'lar için)
-        run: npx playwright install chromium
+      # akışı da kapının parçası). Playwright, ui-harness'in kendi
+      # package.json'ında yaşar; kök `npm ci` onu kurmaz.
+      - name: Harness bağımlılıkları (Playwright + Chromium)
+        working-directory: tools/ui-harness
+        run: |
+          npm ci
+          npx playwright install chromium
 
       - name: Kalite kapısı (tam)
         run: node tools/gate.mjs
