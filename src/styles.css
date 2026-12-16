@@ -451,6 +451,8 @@ svg {
   right: 0;
   z-index: 30;
   width: 300px;
+  max-height: min(72vh, calc(100dvh - 150px));
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -538,7 +540,6 @@ svg {
   padding: 0 32px 0 12px;
   color: var(--text);
   font-size: var(--fs-sm);
-  outline: none;
   cursor: pointer;
 }
 
@@ -614,7 +615,7 @@ svg {
 
 .chip.active b {
   background: rgb(142 172 255 / 0.18);
-  color: var(--accent);
+  color: var(--text);
 }
 
 .toolbar-right {
@@ -673,15 +674,6 @@ svg {
   filter: invert(0.7);
 }
 
-#sort-select {
-  padding: 6px 8px;
-  font-size: 12.5px;
-  border-radius: 9px;
-  border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.02);
-  color: var(--muted);
-}
-
 .throughput {
   color: var(--muted-2);
   font-size: 12px;
@@ -737,8 +729,10 @@ svg {
   background: var(--surface-hover);
 }
 
-/* Secili satir: tek tanim — indigo yuzey + sol inset vurgu. */
-.row.selected {
+/* Secili satir: tek tanim — indigo yuzey + sol inset vurgu.
+   Seçim sınıfı JS ile eklenmiyor; vurgu checkbox durumundan (:has) gelir. */
+.row.selected,
+.row:has(.pick input:checked) {
   background: var(--surface-selected);
   box-shadow: inset 3px 0 var(--accent);
 }
@@ -1360,6 +1354,11 @@ svg {
   border-color: rgb(142 172 255 / 0.45);
 }
 
+.field input::placeholder,
+.field textarea::placeholder {
+  color: var(--muted-2);
+}
+
 /* Toplu içe aktarma: bağlantı olmayan satırların uyarı listesi. */
 .bulk-rejected {
   margin: 0 0 10px;
@@ -1506,7 +1505,9 @@ svg {
 
 .toasts {
   position: fixed;
-  bottom: 22px;
+  /* Alt bilgi/drawer/detay ayakları (~64px) üstüne taş ki eylem
+     düğmelerini örtmesin (Astra UI turu P1). */
+  bottom: 96px;
   right: 22px;
   display: flex;
   flex-direction: column;
@@ -1553,8 +1554,14 @@ svg {
   .app {
     padding: 0 16px;
   }
+  /* Dar pencerede de dört sütun: DOM dört ana öğe üretir; üç sütun
+     hız/eylemleri ikinci satıra düşürüp taşırıyordu (Astra P0). */
   .row {
-    grid-template-columns: 38px minmax(0, 1fr) 108px;
+    grid-template-columns: 20px 28px minmax(0, 1fr) 132px;
+    gap: 8px;
+  }
+  .toolbar {
+    flex-wrap: wrap;
   }
   .throughput {
     display: none;
