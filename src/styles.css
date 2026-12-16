@@ -451,7 +451,7 @@ svg {
   right: 0;
   z-index: 30;
   width: 300px;
-  max-height: min(72vh, calc(100dvh - 150px));
+  max-height: min(72vh, calc(100dvh - 215px));
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -562,6 +562,7 @@ svg {
 
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
@@ -659,10 +660,10 @@ svg {
   border: none;
   outline: none;
   background: transparent;
-  color: var(--fg, #e2e8f0);
-  font-size: 12.5px;
-  width: 178px;
-  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  flex: 1 1 120px;
+  min-width: 90px;
 }
 
 .search-field input::placeholder {
@@ -1547,6 +1548,14 @@ svg {
   from {
     opacity: 0;
     transform: translateY(8px);
+  }
+}
+
+/* Orta genislik: toplam hiz metni toolbar tasmasina yol acar (901-1152px
+   araliginda Astra olcumunde 1151px icerik genisligi). */
+@media (max-width: 1152px) {
+  .throughput {
+    display: none;
   }
 }
 
