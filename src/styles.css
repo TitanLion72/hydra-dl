@@ -1,47 +1,68 @@
 :root {
   color-scheme: dark;
 
-  /* --- Yuzeyler: notr, maviye calan koyu gri (neon parilti yok) --- */
-  --bg: #0d1117;
-  --bg-soft: #131a23;
-  --panel: rgba(22, 30, 40, 0.78);
-  --panel-solid: #161e28;
-  --line: rgba(148, 163, 184, 0.13);
-  --line-strong: rgba(148, 163, 184, 0.26);
+  /* --- Yuzeyler: "Graphite Flow" — grafit zemin, tutarli panel ailesi --- */
+  --bg: #0c1119;
+  --bg-soft: #131c28;
+  --panel: #182231;
+  --panel-solid: #182231;
+  --line: #222d3c;
+  --line-strong: #394a61;
+  --surface-hover: #1e2b3d;
+  --surface-selected: #213251;
+  --progress-track: #2c3a4f;
+  --progress-done: #4e9b80;
+  --control-border: #71839e;
 
-  /* --- Metin: AA kontrast (koyu zeminde) --- */
-  --text: #eef2f7;
-  --muted: #9aa8ba;
-  --muted-2: #78879b;
+  /* --- Metin: AA kontrast (koyu zeminde, Astra dogrulamali) --- */
+  --text: #eef3fa;
+  --muted: #b7c4d6;
+  --muted-2: #96a7bf;
 
-  /* --- Tek vurgu rengi: indigo. Ikinci vurgu yalniz gradyan ipucu. --- */
-  --accent: #7c9cff;
-  --accent-2: #a78bfa;
-  --accent-ink: #0d1117;
+  /* --- Tek vurgu rengi: indigo. Ikinci vurgu yalniz marka detayi. --- */
+  --accent: #8eacff;
+  --accent-2: #ac9bff;
+  --accent-ink: #0c1119;
+  --accent-hover: #a5bcff;
 
   /* --- Durum renkleri: koyu zeminde AA (>= 4.5) --- */
-  --ok: #4ade80;
-  --warn: #fbbf24;
-  --err: #fca5a5;
+  --ok: #66dba9;
+  --warn: #ffca70;
+  --danger: #ff999f;
   /* Tek ad: yeni kod `--danger` kullanir; `--err` geriye uyum icin alias. */
-  --danger: #fca5a5;
+  --err: var(--danger);
 
   /* --- Tipografi olcegi --- */
-  --font-ui: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-  --fs-xs: 11.5px;
-  --fs-sm: 12.5px;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
   --fs-md: 14px;
-  --fs-lg: 17px;
-  --fs-xl: 22px;
+  --fs-lg: 18px;
+  --fs-xl: 23px;
+  --fs-display: 21px;
 
-  /* --- Olcu --- */
+  /* --- Olcu: yaricap, bosluk, golge (golge yalniz ust yuzeyde) --- */
   --radius: 10px;
-  --radius-sm: 7px;
-  --shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  --radius-sm: 6px;
+  --radius-lg: 14px;
+  --radius-modal: 18px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --shadow-sm: 0 2px 6px rgb(0 0 0 / 18%);
+  --shadow: 0 12px 36px rgb(0 0 0 / 32%);
+  --shadow-modal: 0 24px 72px rgb(0 0 0 / 48%);
+  --shadow-drawer: -12px 0 40px rgb(0 0 0 / 32%);
   --ring: 2px solid var(--accent);
-  --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --dur: 140ms;
+  --dur-fast: 100ms;
+  --dur-panel: 180ms;
 
   font-family: var(--font-ui);
   font-size: var(--fs-md);
@@ -61,7 +82,7 @@ body {
 body {
   /* Tek, cok hafif isik kaynagi: ust kenarda soguk bir hale. Neon yok. */
   background:
-    radial-gradient(1200px 420px at 50% -220px, rgba(124, 156, 255, 0.13), transparent 70%),
+    radial-gradient(1200px 420px at 50% -220px, rgb(142 172 255 / 0.12), transparent 70%),
     var(--bg);
   color: var(--text);
   overflow: hidden;
@@ -154,64 +175,64 @@ svg {
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  padding: 20px 2px 16px;
+  padding: 20px 0 16px;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
 }
 
 .mark {
   position: relative;
-  width: 46px;
-  height: 46px;
-  border-radius: var(--radius);
-  background: var(--bg);
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--bg-soft);
   border: 1px solid var(--line-strong);
 }
 
 .mark .dot {
   position: absolute;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
 }
 
 /* Ikonla ayni dil: iki indigo, ortada menekse. */
 .mark .c1 {
   background: var(--accent);
-  left: 11px;
-  top: 12px;
+  left: 10px;
+  top: 11px;
 }
 
 .mark .c2 {
   background: var(--accent);
-  right: 11px;
-  top: 12px;
+  right: 10px;
+  top: 11px;
 }
 
 .mark .c3 {
   background: var(--accent-2);
   left: 50%;
-  top: 8px;
+  top: 7px;
   transform: translateX(-50%);
 }
 
 .mark-arrow {
   position: absolute;
-  inset: 16px 12px 9px;
-  width: 22px;
-  height: 22px;
+  inset: 14px 10px 6px;
+  width: 24px;
+  height: 24px;
   color: var(--accent);
-  stroke-width: 2.6;
+  stroke-width: 2.2;
 }
 
 .brand-text h1 {
   margin: 0;
   font-size: var(--fs-xl);
-  letter-spacing: -0.03em;
+  letter-spacing: -0.035em;
   font-weight: 700;
 }
 
@@ -223,8 +244,8 @@ svg {
 .brand-text p {
   margin: 2px 0 0;
   color: var(--muted-2);
-  font-size: 11.5px;
-  letter-spacing: 0.06em;
+  font-size: var(--fs-xs);
+  letter-spacing: 0.015em;
   text-transform: lowercase;
 }
 
@@ -240,12 +261,15 @@ svg {
 .primary {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
   border-radius: 10px;
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.03);
   color: var(--text);
   padding: 8px 13px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
   transition: background 0.16s ease, border-color 0.16s ease, transform 0.08s ease;
   white-space: nowrap;
 }
@@ -265,14 +289,15 @@ svg {
   background: var(--accent);
   border: none;
   color: var(--accent-ink);
-  font-weight: 650;
+  font-size: var(--fs-md);
+  font-weight: 600;
   padding: 9px 17px;
   box-shadow: none;
-  transition: filter var(--dur) var(--ease);
+  transition: background var(--dur) var(--ease);
 }
 
 .primary:hover {
-  filter: brightness(1.08);
+  background: var(--accent-hover);
 }
 
 .primary svg {
@@ -283,7 +308,7 @@ svg {
 
 .primary.busy {
   background: var(--muted-2);
-  color: var(--text);
+  color: var(--accent-ink);
 }
 
 .ghost svg,
@@ -323,8 +348,8 @@ svg {
 }
 
 .icon-only svg {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
 }
 
 .icon-only:hover {
@@ -335,12 +360,12 @@ svg {
 
 .icon-only.accent:hover {
   color: var(--accent);
-  border-color: rgba(124, 156, 255, 0.4);
+  border-color: rgb(142 172 255 / 0.4);
 }
 
 .icon-only.danger:hover {
   color: var(--err);
-  border-color: rgba(248, 113, 113, 0.4);
+  border-color: rgb(255 153 159 / 0.4);
 }
 
 .status-dot {
@@ -353,7 +378,7 @@ svg {
 
 .status-dot.on {
   background: var(--ok);
-  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.14), 0 0 10px rgba(74, 222, 128, 0.7);
+  box-shadow: 0 0 0 3px rgb(102 219 169 / 0.16);
 }
 
 .status-dot.warn {
@@ -375,18 +400,20 @@ svg {
 /* URL alani: tek belirgin yuzey. Icindeki `Yapistir` kendi cercevesini tasimaz. */
 .url-field {
   flex: 1;
+  min-height: 44px;
   display: flex;
   align-items: center;
   gap: 6px;
   background: var(--bg-soft);
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
+  border-radius: 12px;
   padding: 0 6px 0 12px;
-  transition: border-color var(--dur) var(--ease);
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
 }
 
 .url-field:focus-within {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgb(142 172 255 / 0.14);
 }
 
 .url-field #paste-btn {
@@ -473,8 +500,8 @@ svg {
 }
 
 .url-icon {
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
   color: var(--muted-2);
   flex: none;
 }
@@ -490,21 +517,38 @@ svg {
 }
 
 #url-input::placeholder {
-  color: #55657c;
+  color: var(--muted-2);
 }
 
-#kind-select {
+/* Tüm select'ler aynı aile: 36px, koyu yüzey, sağda ortak ok. */
+#kind-filter,
+#kind-select,
+#sort-select,
+#opt-proxy-mode,
+#set-language {
+  appearance: none;
+  -webkit-appearance: none;
+  min-height: 36px;
   border: 1px solid var(--line-strong);
-  background: rgba(19, 30, 48, 0.9);
-  border-radius: 12px;
-  padding: 0 12px;
-  color: var(--muted);
+  background-color: var(--bg-soft);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2396A7BF' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  border-radius: 8px;
+  padding: 0 32px 0 12px;
+  color: var(--text);
+  font-size: var(--fs-sm);
   outline: none;
   cursor: pointer;
 }
 
-#kind-select option {
-  background: #101a2b;
+#kind-filter option,
+#kind-select option,
+#sort-select option,
+#opt-proxy-mode option,
+#set-language option {
+  background: var(--panel-solid);
+  color: var(--text);
 }
 
 .add-hint {
@@ -530,16 +574,17 @@ svg {
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid var(--line);
   padding: 4px;
-  border-radius: 11px;
+  border-radius: 12px;
 }
 
 .chip {
   border: none;
   background: transparent;
   color: var(--muted);
-  padding: 6px 11px;
+  padding: 6px 10px;
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -548,7 +593,7 @@ svg {
 
 .chip b {
   font-weight: 600;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--muted-2);
   background: rgba(255, 255, 255, 0.06);
   border-radius: 6px;
@@ -562,13 +607,13 @@ svg {
 }
 
 .chip.active {
-  background: rgba(124, 156, 255, 0.12);
+  background: var(--surface-selected);
   color: var(--accent);
-  box-shadow: 0 0 0 1px rgba(124, 156, 255, 0.24) inset;
+  box-shadow: 0 0 0 1px rgb(142 172 255 / 0.24) inset;
 }
 
 .chip.active b {
-  background: rgba(124, 156, 255, 0.18);
+  background: rgb(142 172 255 / 0.18);
   color: var(--accent);
 }
 
@@ -584,9 +629,10 @@ svg {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 36px;
   padding: 5px 10px;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: 8px;
   background: rgba(255, 255, 255, 0.02);
   color: var(--muted-2);
   transition: border-color 0.15s ease, background 0.15s ease;
@@ -688,17 +734,21 @@ svg {
 }
 
 .row:hover {
-  background: rgba(148, 163, 184, 0.045);
+  background: var(--surface-hover);
 }
 
-/* Secili satir: sol kenarda ince vurgu, kart cercevesi yok. */
+/* Secili satir: tek tanim — indigo yuzey + sol inset vurgu. */
 .row.selected {
-  background: rgba(124, 156, 255, 0.06);
-  box-shadow: inset 2px 0 0 var(--accent);
+  background: var(--surface-selected);
+  box-shadow: inset 3px 0 var(--accent);
 }
 
 .row[data-status="completed"] {
-  opacity: 0.72;
+  opacity: 1;
+}
+
+.row[data-status="completed"] .name {
+  color: var(--muted);
 }
 
 /* Simge: turu **bicim** anlatir, rengi duruma kalir. Notr karo. */
@@ -708,14 +758,14 @@ svg {
   border-radius: var(--radius-sm);
   display: grid;
   place-items: center;
-  background: transparent;
-  border: none;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
   color: var(--muted);
 }
 
 .type-icon svg {
-  width: 18px;
-  height: 18px;
+  width: 19px;
+  height: 19px;
 }
 
 .type-icon[data-kind="video"],
@@ -724,8 +774,6 @@ svg {
 .type-icon[data-kind="archive"],
 .type-icon[data-kind="disk"],
 .type-icon[data-kind="pdf"] {
-  background: transparent;
-  border-color: transparent;
   color: var(--muted);
 }
 
@@ -752,7 +800,7 @@ svg {
 .badge {
   flex: none;
   font-size: var(--fs-xs);
-  font-weight: 500;
+  font-weight: 600;
   letter-spacing: 0.01em;
   padding: 1px 6px;
   border-radius: var(--radius-sm);
@@ -763,28 +811,38 @@ svg {
 
 .badge.b-downloading {
   color: var(--accent);
-  background: rgba(124, 156, 255, 0.1);
-  border-color: rgba(124, 156, 255, 0.2);
+  background: rgb(142 172 255 / 0.1);
+  border-color: rgb(142 172 255 / 0.2);
 }
 
 .badge.b-completed {
   color: var(--ok);
-  background: rgba(74, 222, 128, 0.1);
-  border-color: rgba(74, 222, 128, 0.18);
+  background: rgb(102 219 169 / 0.08);
+  border-color: rgb(102 219 169 / 0.18);
 }
 
-.badge.b-paused,
-.badge.b-queued {
+.badge.b-paused {
   color: var(--warn);
-  background: rgba(251, 191, 36, 0.09);
-  border-color: rgba(251, 191, 36, 0.18);
+  background: rgb(255 202 112 / 0.1);
+  border-color: rgb(255 202 112 / 0.18);
 }
 
-.badge.b-failed,
+.badge.b-queued {
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--line);
+}
+
+.badge.b-failed {
+  color: var(--danger);
+  background: rgb(255 153 159 / 0.1);
+  border-color: rgb(255 153 159 / 0.2);
+}
+
 .badge.b-cancelled {
-  color: var(--err);
-  background: rgba(248, 113, 113, 0.1);
-  border-color: rgba(248, 113, 113, 0.2);
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--line);
 }
 
 .row-sub {
@@ -793,7 +851,8 @@ svg {
   gap: 7px;
   margin-top: 3px;
   color: var(--muted-2);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
+  line-height: 16px;
   font-variant-numeric: tabular-nums;
   overflow: hidden;
   white-space: nowrap;
@@ -803,6 +862,11 @@ svg {
   max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.row-sub .amount,
+.row-sub .eta {
+  color: var(--muted);
 }
 
 .row-sub .sep {
@@ -824,7 +888,7 @@ svg {
   margin-top: 9px;
   height: 4px;
   border-radius: 999px;
-  background: rgba(148, 163, 184, 0.14);
+  background: var(--progress-track);
   overflow: hidden;
 }
 
@@ -834,22 +898,25 @@ svg {
   border-radius: inherit;
   /* Tek renk ilerleme: gradyan yok, durum rengi zaten dolguda. */
   background: var(--accent);
-  transition: width 0.35s linear;
+  transition: width 0.25s linear;
   position: relative;
 }
 
-.row[data-status="paused"] .fill,
-.row[data-status="queued"] .fill {
+.row[data-status="paused"] .fill {
   background: var(--warn);
 }
 
-.row[data-status="failed"] .fill,
+.row[data-status="queued"] .fill,
 .row[data-status="cancelled"] .fill {
-  background: var(--err);
+  background: var(--muted-2);
+}
+
+.row[data-status="failed"] .fill {
+  background: var(--danger);
 }
 
 .row[data-status="completed"] .fill {
-  background: var(--ok);
+  background: var(--progress-done);
 }
 
 .row.indeterminate .fill {
@@ -873,8 +940,8 @@ svg {
 
 .row-error {
   margin-top: 6px;
-  font-size: 11.5px;
-  color: var(--err);
+  font-size: var(--fs-xs);
+  color: var(--danger);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -898,7 +965,7 @@ svg {
   width: 15px;
   height: 15px;
   margin: 0;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.03);
   cursor: pointer;
@@ -906,7 +973,7 @@ svg {
 }
 
 .pick input:hover {
-  border-color: rgba(124, 156, 255, 0.45);
+  border-color: rgb(142 172 255 / 0.45);
 }
 
 .pick input:checked {
@@ -926,10 +993,7 @@ svg {
   transform: rotate(45deg);
 }
 
-.row.selected {
-  border-color: rgba(124, 156, 255, 0.4);
-  background: linear-gradient(180deg, rgba(124, 156, 255, 0.09), rgba(13, 21, 34, 0.7));
-}
+/* (İkinci .row.selected tanımı kaldırıldı — tek tanım yukarıda.) */
 
 /* Sanal liste: satırlar mutlak konumlanır, liste toplam yüksekliği taşır. */
 .list.virtual {
@@ -951,11 +1015,11 @@ svg {
   gap: 8px;
   padding: 8px 12px;
   margin: 0 4px 8px 0;
-  border: 1px solid rgba(124, 156, 255, 0.25);
+  border: 1px solid var(--line-strong);
+  box-shadow: inset 3px 0 var(--accent);
   border-radius: var(--radius);
-  background: rgba(12, 24, 38, 0.92);
-  backdrop-filter: blur(8px);
-  font-size: 12.5px;
+  background: var(--panel-solid);
+  font-size: var(--fs-sm);
 }
 
 .selectbar[hidden] {
@@ -974,12 +1038,12 @@ svg {
 }
 
 .selectbar .danger {
-  color: #fca5a5;
+  color: var(--danger);
 }
 
 .selectbar .danger:hover {
-  border-color: rgba(248, 113, 113, 0.45);
-  color: #fecaca;
+  border-color: rgb(255 153 159 / 0.45);
+  color: var(--danger);
 }
 
 .row-side {
@@ -993,8 +1057,8 @@ svg {
 }
 
 .speed {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--fs-sm);
+  font-weight: 600;
   line-height: 1.38;
   color: var(--muted);
   /* Uzun "Yeniden deneniyor 3/5 · 4 sn" metni satiri tasirmasin. */
@@ -1008,8 +1072,9 @@ svg {
 
 /* Gecici hata sonrasi yeniden deneme: sakin ama fark edilir. */
 .speed.is-retry {
-  color: #fbbf24;
-  font-size: 11px;
+  color: var(--warn);
+  font-size: var(--fs-xs);
+  font-weight: 600;
   max-width: 220px;
   text-align: right;
   line-height: 1.25;
@@ -1018,6 +1083,21 @@ svg {
 .actions {
   display: flex;
   gap: 2px;
+}
+
+/* İptal (kare/stop) ile listeden çıkar (X) ilk bakışta ayrılsın —
+   iki eylem de X ikonu taşıyordu (Astra UI turu). JS değişmeden,
+   data-action üzerinden görsel ayrım. */
+.actions [data-action="cancel"] svg {
+  display: none;
+}
+
+.actions [data-action="cancel"]::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border: 1.8px solid currentColor;
+  border-radius: 2px;
 }
 
 /* ---------------------------------------------------------------- empty */
@@ -1037,55 +1117,66 @@ svg {
   display: none;
 }
 
+/* Marka kompozisyonu: üç bağlantı noktası tek hatta birleşir (statik;
+   zıplayan noktalar yükleniyor göstergesi gibi okunuyordu). */
 .empty-mark {
-  display: flex;
-  gap: 10px;
+  position: relative;
+  width: 64px;
+  height: 56px;
   margin-bottom: 18px;
 }
 
 .empty-mark span {
-  width: 12px;
-  height: 12px;
+  position: absolute;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
-  background: rgba(124, 156, 255, 0.4);
-  animation: bob 1.8s ease-in-out infinite;
+  background: var(--accent);
+}
+
+.empty-mark span:nth-child(1) {
+  left: 6px;
+  top: 4px;
 }
 
 .empty-mark span:nth-child(2) {
-  background: rgba(167, 139, 250, 0.45);
-  animation-delay: 0.2s;
+  background: var(--accent-2);
+  left: 50%;
+  top: 0;
+  transform: translateX(-50%);
 }
 
 .empty-mark span:nth-child(3) {
-  background: rgba(74, 222, 128, 0.4);
-  animation-delay: 0.4s;
+  background: var(--accent);
+  right: 6px;
+  top: 4px;
 }
 
-@keyframes bob {
-  0%,
-  100% {
-    transform: translateY(0);
-    opacity: 0.5;
-  }
-  50% {
-    transform: translateY(-7px);
-    opacity: 1;
-  }
+.empty-mark::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  transform: translateX(-50%);
+  width: 44px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--accent);
 }
 
 .empty h2 {
   margin: 0 0 8px;
-  font-size: 17px;
+  font-size: var(--fs-display);
   font-weight: 600;
   color: var(--text);
 }
 
 .empty p {
   margin: 0;
-  max-width: 440px;
+  max-width: 420px;
   line-height: 1.6;
-  font-size: 12.8px;
-  color: var(--muted-2);
+  font-size: var(--fs-md);
+  color: var(--muted);
 }
 
 .empty b {
@@ -1101,7 +1192,7 @@ svg {
   border-top: 1px solid var(--line);
   padding: 9px 2px;
   color: var(--muted-2);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   overflow: hidden;
   white-space: nowrap;
 }
@@ -1137,14 +1228,14 @@ svg {
   right: 0;
   bottom: 0;
   width: min(470px, 92vw);
-  background: linear-gradient(180deg, #0f1827, #0a111d);
+  background: var(--panel-solid);
   border-left: 1px solid var(--line-strong);
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-drawer);
   z-index: 21;
   display: flex;
   flex-direction: column;
   transform: translateX(100%);
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform var(--dur-panel) cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .drawer[hidden] {
@@ -1165,7 +1256,7 @@ svg {
 
 .drawer-head h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--fs-lg);
   font-weight: 600;
 }
 
@@ -1176,7 +1267,7 @@ svg {
 }
 
 .field-group {
-  padding: 16px 0;
+  padding: 20px 0;
   border-bottom: 1px solid var(--line);
 }
 
@@ -1186,10 +1277,10 @@ svg {
 
 .field-group h3 {
   margin: 0 0 12px;
-  font-size: 11px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--muted-2);
+  font-size: var(--fs-md);
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -1201,23 +1292,24 @@ svg {
 .field > span {
   display: block;
   margin-bottom: 5px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
   color: var(--muted);
 }
 
 .field input {
   width: 100%;
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--bg-soft);
   border: 1px solid var(--line);
   border-radius: 9px;
   padding: 8px 10px;
   outline: none;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   transition: border-color 0.15s ease;
 }
 
 .field input:focus {
-  border-color: rgba(124, 156, 255, 0.45);
+  border-color: rgb(142 172 255 / 0.45);
 }
 
 /* Inceleme paneli: klasor alani + "Değiştir" dugmesi yan yana. */
@@ -1232,8 +1324,9 @@ svg {
   min-width: 0;
 }
 
-/* Zamanlanmis indirme: iki saat alani yan yana. */
-.schedule-row {
+/* Zamanlanmis indirme: iki saat alani yan yana. `.field > span` block kuralını
+   özgüllükle ezer (span olduğu için alt alta düşüyordu). */
+.field > .schedule-row {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1250,12 +1343,12 @@ svg {
 
 .field textarea {
   width: 100%;
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--bg-soft);
   border: 1px solid var(--line);
   border-radius: 9px;
   padding: 8px 10px;
   outline: none;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   line-height: 1.55;
   font-family: inherit;
   resize: vertical;
@@ -1264,16 +1357,16 @@ svg {
 }
 
 .field textarea:focus {
-  border-color: rgba(124, 156, 255, 0.45);
+  border-color: rgb(142 172 255 / 0.45);
 }
 
 /* Toplu içe aktarma: bağlantı olmayan satırların uyarı listesi. */
 .bulk-rejected {
   margin: 0 0 10px;
   padding: 8px 10px;
-  border: 1px solid rgba(248, 113, 113, 0.28);
+  border: 1px solid rgb(255 153 159 / 0.28);
   border-radius: 9px;
-  background: rgba(248, 113, 113, 0.07);
+  background: rgb(255 153 159 / 0.07);
   font-size: 11.5px;
   color: var(--muted);
   max-height: 110px;
@@ -1283,7 +1376,7 @@ svg {
 .bulk-rejected b {
   display: block;
   margin-bottom: 4px;
-  color: #fca5a5;
+  color: var(--danger);
   font-weight: 600;
 }
 
@@ -1314,12 +1407,24 @@ svg {
 .switch {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   margin: 4px 0 12px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--muted);
   cursor: pointer;
   user-select: none;
+}
+
+.switch small {
+  display: block;
+  margin-top: 4px;
+  font-size: var(--fs-xs);
+  color: var(--muted-2);
+}
+
+.switch input:focus-visible + .track {
+  outline: var(--ring);
+  outline-offset: 2px;
 }
 
 .switch input {
@@ -1351,7 +1456,7 @@ svg {
 }
 
 .switch input:checked + .track {
-  background: rgba(124, 156, 255, 0.5);
+  background: rgb(142 172 255 / 0.5);
 }
 
 .switch input:checked + .track::after {
@@ -1361,7 +1466,7 @@ svg {
 
 .hint {
   margin: 4px 0 0;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   line-height: 1.55;
   color: var(--muted-2);
 }
